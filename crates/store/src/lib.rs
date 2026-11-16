@@ -33,6 +33,7 @@ mod policy;
 mod team;
 mod reads;
 mod schedule;
+mod settings;
 mod remote;
 pub mod pricing;
 pub mod schema;
@@ -80,6 +81,7 @@ pub use model_requests::{
     CONTEXT_PARTS_MAX, ContextBreakdown, ContextKind, ContextPart, MODEL_REQUESTS_LIMIT_MAX, ModelProvider, ModelRequest,
     ModelRequestFilter, RequestOutcome,
 };
+pub use settings::Setting;
 pub use wire::kind;
 pub use schedule::{
     FinishReason, INTERVAL_SECS_MAX, INTERVAL_SECS_MIN, NEW_THREAD_PROJECTS_MAX, NewThreadSpec, PROMPT_BYTES_MAX,
