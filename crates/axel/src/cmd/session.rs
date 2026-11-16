@@ -275,9 +275,9 @@ fn host(session_id: &str, single_turn: bool, timeout_seconds: Option<u64>) -> Re
     // After harness_env, which edits our environment while single-threaded:
     // the proxy's runtime starts threads.
     let inspected = super::inspector::Session { session_id: &session.id, thread_id: &thread.id, agent_pubkey: &agent.pubkey, harness: &agent.harness };
-    // Off unless the owner asked for it (`axel inspect on`, or AXEL_INSPECT=1
-    // for one session); an unreadable switch is off.
-    let switched_on = ctx.store.setting_on(axel_store::Setting::Inspector).unwrap_or(false);
+    // Off unless the owner asked for it on this thread (`axel inspect on`, or
+    // AXEL_INSPECT=1 for one session); an unreadable switch is off.
+    let switched_on = ctx.store.thread_inspected(&thread.id).unwrap_or(false);
     let inspection = super::inspector::start(&inspected, super::inspector::wanted(switched_on), &mut env);
     let (on_turn, notices) = match &inspection {
         super::inspector::Inspection::On(inspector) => (Some(inspector.turn_hook()), Vec::new()),
