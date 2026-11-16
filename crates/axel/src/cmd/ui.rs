@@ -54,6 +54,11 @@ const TOKENS_LABEL: &str = "tokens";
 const TOKENS_CELLS: (f64, f64) = (48.0, 9.0);
 /// Its bounds when our pane's size is unknown.
 const TOKENS_FALLBACK: [f64; 4] = [0.66, 0.02, 0.32, 0.24];
+/// The token inspector's label. Not one of the launcher's either.
+const INSPECT_LABEL: &str = "inspector";
+/// The token inspector: most of the window, centred, so the list, the
+/// inspector and the sidebar all have room.
+const INSPECT_BOUNDS: [f64; 4] = [0.05, 0.05, 0.90, 0.90];
 
 /// Harness names the new-agent form cycles through: the builtins installed on
 /// this machine, in order (all of them when none is, so the form still offers some).
@@ -146,6 +151,33 @@ pub fn toggle_usage() -> Result<()> {
     let cwd = std::env::current_dir().ok();
     rex.new_floating_terminal_with_focus(TOKENS_LABEL, bounds, &cmd, cwd.as_deref(), &passthrough_env(), false)
         .context(t!("opening the usage pane in Rex"))?;
+    Ok(())
+}
+
+/// `axel inspect`: the token inspector in a large floating pane over this
+/// Rex window, or, when it's open, closed. Outside Rex, the same screen
+/// right here. It starts on `thread`, else `$AXEL_THREAD`, else every thread.
+pub fn toggle_inspect(thread: Option<String>) -> Result<()> {
+    let thread = thread.or_else(|| std::env::var("AXEL_THREAD").ok()).filter(|t| !t.trim().is_empty());
+    let Some(env) = axel_rex::detect() else {
+        return run_inline(Some(ScreenArg::Inspect), thread);
+    };
+    let rex = axel_rex::Rex::new(env);
+    let open = floating_layers(&rex, &[INSPECT_LABEL])?;
+    if !open.is_empty() {
+        for layer in open {
+            rex.close_layer(&layer).ok();
+        }
+        return Ok(());
+    }
+    let exe = std::env::current_exe().context(t!("locating the axel binary"))?.to_string_lossy().into_owned();
+    let mut cmd = vec![exe, "ui".into(), "--screen".into(), "inspect".into()];
+    if let Some(thread) = thread {
+        cmd.extend(["--thread".into(), thread]);
+    }
+    let cwd = std::env::current_dir().ok();
+    rex.new_floating_terminal_with_focus(INSPECT_LABEL, INSPECT_BOUNDS, &cmd, cwd.as_deref(), &passthrough_env(), true)
+        .context(t!("opening the token inspector in Rex"))?;
     Ok(())
 }
 
@@ -253,6 +285,9 @@ pub fn run_inline(screen: Option<ScreenArg>, thread: Option<String>) -> Result<(
     let fit_prompt_ref: Option<&dyn Fn(axel_tui::PromptSize)> = if is_prompt { Some(&fit_prompt) } else { None };
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
     let open_directory = |thread: &str| super::directory::open(&ctx, thread);
+    // From the usage pane, `i` opens the inspector as its own large pane.
+    let open_inspector = || toggle_inspect(None);
+    let open_inspector_ref: Option<&dyn Fn() -> Result<()>> = if ctx.rex.is_some() { Some(&open_inspector) } else { None };
     let deps = Deps {
         store: &ctx.store,
         keystore: &ctx.keystore,
@@ -266,7 +301,7 @@ pub fn run_inline(screen: Option<ScreenArg>, thread: Option<String>) -> Result<(
         fit_prompt: fit_prompt_ref,
         manage_thread: Some(&manage_thread),
         open_controls: None,
-        start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_inspector: None,
+        start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_inspector: open_inspector_ref,
     };
     let outcome = axel_tui::run(deps, initial)?;
     finish(&ctx, outcome, peer.as_ref())
@@ -285,6 +320,10 @@ fn resolve_initial(ctx: &Ctx, screen: Option<ScreenArg>, thread: Option<String>)
         }
         (Some(ScreenArg::Thread), None) => anyhow::bail!("{}", t!("--screen thread needs --thread ID")),
         (Some(ScreenArg::Usage), Some(id)) => Ok(Screen::Usage(Some(resolve_thread_id(ctx, &id)?))),
+        (Some(ScreenArg::Inspect), thread) => {
+            let thread = thread.or_else(|| std::env::var("AXEL_THREAD").ok()).filter(|t| !t.trim().is_empty());
+            Ok(Screen::Inspect(thread.map(|id| resolve_thread_id(ctx, &id)).transpose()?))
+        }
         (other, _) => initial_screen(other),
     }
 }
@@ -420,6 +459,7 @@ fn initial_screen(screen: Option<ScreenArg>) -> Result<Screen> {
         Some(ScreenArg::Thread) => Screen::Dashboard,
         Some(ScreenArg::Threads) => Screen::Threads,
         Some(ScreenArg::Usage) => Screen::Usage(None),
+        Some(ScreenArg::Inspect) => Screen::Inspect(None),
         None => {
             let ctx = Ctx::open()?;
             let owner_pk = ctx.owner()?.public().to_string();

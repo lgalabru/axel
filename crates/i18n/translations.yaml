@@ -1690,6 +1690,9 @@
   zh-Hans: "此话题中的所有智能体已恢复自身设置"
 "declutter  {level}":
   zh-Hans: "精简  {level}"
+# cmd/ui.rs: axel inspect
+"opening the token inspector in Rex":
+  zh-Hans: "在 Rex 中打开 token 检查器"
 
 # --- acp ---
 # The session host's pane lines.
