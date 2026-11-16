@@ -34,4 +34,4 @@ mod transport;
 #[cfg(feature = "managed")]
 pub use adapter::{adapter_command, env_var_name, shell_split};
 #[cfg(feature = "managed")]
-pub use host::{HostConfig, McpStdio, resolve_model, run_host};
+pub use host::{HostConfig, McpStdio, TurnHook, resolve_model, run_host};
