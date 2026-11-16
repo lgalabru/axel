@@ -1118,3 +1118,58 @@ other key cancels it. Successful actions unmark their ID; failures stay selected
 resolves the thread directory on each invocation, preferring an existing worktree
 over the project directory, then falling back to the pane's working directory.
 The native file manager runs on the machine hosting Axel.
+
+## Token inspector (ADR 0011)
+
+### axel-store additions (local-only table `model_requests`, migration v11)
+
+```rust
+pub enum ModelProvider { Anthropic, OpenAi, ChatGpt }                 // as_str/parse: "anthropic" | "openai" | "chatgpt"
+pub enum RequestOutcome { InFlight, Completed, HttpError, Failed, Cancelled }
+pub enum ContextKind { System, ToolDefinition, UserText, AssistantText, ToolCall, ToolResult, Image, Reasoning, Other }
+pub struct ContextPart { pub kind: ContextKind, pub label: String /* tool name for tool parts */, pub bytes: u64, pub count: u32 }
+pub struct ContextBreakdown { pub parts: Vec<ContextPart> /* largest first, ≤ CONTEXT_PARTS_MAX = 64 */, pub messages: u32, pub tools: u32 }
+pub struct ModelRequest {
+    pub id: String, pub session_id: String, pub thread_id: String, pub agent_pubkey: String, pub turn: Option<u32>,
+    pub provider: ModelProvider, pub endpoint: String /* path, no secret prefix, no query */, pub model: Option<String>,
+    pub started_at_ms: i64, pub first_byte_ms: Option<u32>, pub duration_ms: Option<u32>, pub http_status: Option<u16>,
+    pub streamed: bool, pub outcome: RequestOutcome,
+    pub input_tokens: Option<u64> /* uncached */, pub output_tokens: Option<u64>, pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>, pub reasoning_tokens: Option<u64>,
+    pub request_bytes: u64, pub response_bytes: u64, pub stop_reason: Option<String>, pub error: Option<String> /* ≤ 500 bytes, never a body or header */,
+    pub breakdown: Option<ContextBreakdown>,
+}
+impl ModelRequest { pub fn context_tokens(&self) -> u64; pub fn cost_usd_est(&self) -> f64; }
+pub struct ModelRequestFilter { pub thread_id: Option<String>, pub session_id: Option<String>, pub agent_pubkey: Option<String>, pub since_ms: i64, pub limit: usize /* ≤ MODEL_REQUESTS_LIMIT_MAX = 5000 */ }
+impl Store {
+    pub fn record_model_request(&self, r: &ModelRequest) -> Result<(), Error>;   // upsert by id: at start (InFlight), again at the end
+    pub fn model_request(&self, id: &str) -> Result<Option<ModelRequest>, Error>;
+    pub fn model_requests(&self, f: &ModelRequestFilter) -> Result<Vec<ModelRequest>, Error>;   // newest first
+    pub fn prune_model_requests(&self, before_ms: i64) -> Result<usize, Error>;
+}
+```
+
+### axel-proxy (new crate; the per-session proxy)
+
+```rust
+pub enum OpenAiUpstream { ApiKey /* https://api.openai.com/v1 */, ChatGpt /* https://chatgpt.com/backend-api/codex */ }
+pub struct ProxyConfig {
+    pub session_id: String, pub thread_id: String, pub agent_pubkey: String,
+    pub anthropic_upstream: Option<url-ish String> /* None: https://api.anthropic.com; Some: the user's own ANTHROPIC_BASE_URL, https only */,
+    pub openai_upstream: OpenAiUpstream,
+}
+pub trait RequestSink: Send + Sync + 'static { fn record(&self, request: &axel_store::ModelRequest); }   // called at start and at end of each request; must not block for long
+pub struct Proxy;   // dropping it (or shutdown) stops the listener
+impl Proxy {
+    pub async fn start(config: ProxyConfig, sink: std::sync::Arc<dyn RequestSink>) -> anyhow::Result<Proxy>;
+    pub fn anthropic_base_url(&self) -> String;   // http://127.0.0.1:<port>/<secret>/anthropic   → ANTHROPIC_BASE_URL
+    pub fn openai_base_url(&self) -> String;      // http://127.0.0.1:<port>/<secret>/openai      → Codex custom provider base_url
+    pub fn set_turn(&self, turn: Option<u32>);
+    pub async fn shutdown(self);
+}
+```
+Session host: proxy on unless `AXEL_INSPECT=0`; Claude gets `ANTHROPIC_BASE_URL`; the Codex adapter gets `AXEL_CODEX_BASE_URL` and adds `-c model_provider=axel -c model_providers.axel.{name,base_url,wire_api="responses",requires_openai_auth=true}` to `codex app-server`. A proxy that can't start leaves the session direct, with a notice on the thread.
+
+### axel (bin) and axel-tui additions
+
+`axel inspect` toggles a large floating Rex pane (`axel ui --screen inspect`; outside Rex, inline). `Screen::Inspect` reads `model_requests`.
