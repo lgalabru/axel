@@ -311,6 +311,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "axel-swarm"
+version = "0.3.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "axel-tui"
 version = "0.3.0"
 dependencies = [
