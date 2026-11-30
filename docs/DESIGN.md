@@ -808,6 +808,10 @@ The `pane` runtime (the native CLI in a Rex pane) stays. The **managed** runtime
 makes the thread the place you work: Axel drives the harness over **ACP** (Agent Client
 Protocol, JSON-RPC over stdio) and owns the conversation. One protocol covers Claude,
 Codex, OpenCode (`opencode acp`), Goose (`goose acp`) and others.
+Antigravity is a builtin harness launched with `agy acp`. The `agy` alias
+selects the same harness. Neon is selected as an Antigravity model, for example
+`antigravity/gemini-4-neon-xhigh`. Model and thinking options use the shared
+ACP negotiation. Quota polling keeps the existing `agy` bucket names.
 
 **Claude's adapter is built in** (`axel claude-acp`, `axel-acp/src/claude/`): a Rust port of
 Zed's `claude-code-acp` 0.16.2 that drives the `claude` CLI directly, the way Anthropic's

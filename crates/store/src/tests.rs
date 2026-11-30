@@ -3168,6 +3168,8 @@ fn each_harness_says_how_its_pane_takes_a_reasoning_effort() {
     assert_eq!(args(Harness::Claude, Effort::Low).as_deref(), Some("--effort low"));
     assert_eq!(args(Harness::Codex, Effort::Xhigh).as_deref(), Some("-c model_reasoning_effort=xhigh"));
     assert_eq!(args(Harness::Codex, Effort::Max), None, "codex stops at xhigh");
+    assert_eq!(args(Harness::Antigravity, Effort::Xhigh).as_deref(), Some("--effort xhigh"));
+    assert_eq!(args(Harness::Antigravity, Effort::Max), None);
     assert_eq!(args(Harness::Pi, Effort::Medium).as_deref(), Some("--thinking medium"));
     assert_eq!(args(Harness::Grok, Effort::High).as_deref(), Some("--reasoning-effort high"));
     assert_eq!(args(Harness::Grok, Effort::Xhigh).as_deref(), Some("--reasoning-effort xhigh"));
@@ -3189,7 +3191,8 @@ fn a_harness_with_a_plan_limits_command_names_its_args_and_prefix() {
     assert_eq!(Harness::Custom("agyx acp".into()).plan_limits_command(), None);
     assert_eq!(Harness::Custom("goose acp --agy".into()).plan_limits_command(), None);
     assert_eq!(Harness::Custom("".into()).plan_limits_command(), None);
-    for h in Harness::BUILTIN {
+    assert_eq!(Harness::Antigravity.plan_limits_command(), agy);
+    for h in Harness::BUILTIN.into_iter().filter(|h| *h != Harness::Antigravity) {
         assert_eq!(h.plan_limits_command(), None, "{h}");
     }
 }
@@ -3244,4 +3247,18 @@ fn the_change_marker_moves_with_every_event_and_every_item_change_and_not_otherw
     assert!(after_item.1 > before_item.1, "but it moves the second counter");
     s.update_item(&pushed.id, None, Some(serde_json::json!({ "text": "hi there" }))).unwrap();
     assert!(s.change_marker().unwrap().1 > after_item.1, "and so does editing it while it streams");
+}
+
+#[test]
+fn antigravity_accepts_its_cli_alias_and_neon_model() {
+    assert_eq!(Harness::parse(" AGY "), Harness::Antigravity);
+    for name in ["antigravity", "agy"] {
+        assert_eq!(
+            crate::parse_harness_model(&format!("{name}/gemini-4-neon-xhigh")),
+            (Harness::Antigravity, Some("gemini-4-neon-xhigh".into()))
+        );
+    }
+    assert_eq!(Harness::Antigravity.program(), "agy");
+    assert!(!Harness::Antigravity.has_builtin_adapter());
+    assert_eq!(Harness::parse("agy acp"), Harness::Custom("agy acp".into()));
 }

@@ -303,3 +303,12 @@ Run: the copy in `/Applications`.
 - **What we take.** Its terminal mode, run as a program, as the web pane
   renderer (RFD 0007).
 - **What we don't.** Linking it, its internal crates, and forking it.
+
+## Antigravity ACP (2026-11-30)
+
+The [official ACP guide](https://antigravity.google/docs/cli/acp) documents
+`agy acp` over stdio. Authentication reuses the CLI login,
+with `agy acp --login` for initial sign-in.
+The [model guide](https://antigravity.google/docs/models/) identifies Neon as
+a model, with `gemini-4-neon-xhigh` as a CLI identifier.
+We use the shared ACP host and its model negotiation. We need no new adapter.

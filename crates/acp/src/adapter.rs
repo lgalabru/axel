@@ -129,6 +129,7 @@ mod tests {
         assert_eq!(adapter_command(&Harness::Pi), vec!["pi-acp"]);
         assert_eq!(adapter_command(&Harness::Amp), vec!["amp-acp"]);
         assert_eq!(adapter_command(&Harness::Grok), vec!["grok", "agent", "stdio"]);
+        assert_eq!(adapter_command(&Harness::Antigravity), vec!["agy", "acp"]);
         for h in Harness::BUILTIN {
             assert!(!adapter_command(&h).is_empty(), "{h} has an adapter");
         }
@@ -141,6 +142,7 @@ mod tests {
     #[test]
     fn env_names() {
         assert_eq!(env_var_name(&Harness::Claude), "AXEL_ACP_CLAUDE");
+        assert_eq!(env_var_name(&Harness::Antigravity), "AXEL_ACP_ANTIGRAVITY");
         assert_eq!(
             env_var_name(&Harness::Goose),
             "AXEL_ACP_GOOSE"

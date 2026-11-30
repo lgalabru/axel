@@ -41,9 +41,14 @@ Creating an agent:
 The second word is what it runs: a harness and, after a `/`, its model. `claude` uses Claude
 Code's default model, `claude/opus` picks Opus, `codex/gpt-5.5` a Codex model. Leave it out
 and the agent runs Claude Code. The harnesses: `claude`, `codex`, `opencode`, `goose`,
-`cursor`, `pi`, `omp`, `devin`, `grok`, `kimi`, `amp`, `hermes` and `openclaw` (see
+`cursor`, `pi`, `omp`, `devin`, `grok`, `kimi`, `amp`, `hermes`, `openclaw` and `antigravity` (see
 [Installation](/docs/installation#harnesses)), or any other command. A custom command
 speaking ACP runs as a managed session too.
+
+Antigravity also accepts `agy`. Sign in with `agy acp --login`, then create a
+Neon agent with `axel agent new nova antigravity/gemini-4-neon-xhigh`.
+It runs through the native `agy acp` server. Use `agy models` to check which
+model identifiers your account offers.
 
 | Profile | |
 |---|---|

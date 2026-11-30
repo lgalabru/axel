@@ -257,3 +257,18 @@ fn a_pane_session_starts_the_harness_at_the_effort_on_the_agents_record() {
     assert!(!argv.contains(&"--effort".to_string()), "{argv:?}");
     assert!(!stderr.contains("effort"), "{stderr}");
 }
+
+#[cfg(unix)]
+#[test]
+fn antigravity_alias_selects_neon_and_passes_effort_to_its_cli() {
+    let f = Fixture::new();
+    f.ok(&["agent", "new", "nova", "agy/gemini-4-neon-xhigh", "--effort", "xhigh"]);
+    let store = Store::open(&f.dir.path().join("axel.db")).unwrap();
+    let agent = store.agent_by_name("nova").unwrap().unwrap();
+    assert_eq!(agent.harness, axel_store::Harness::Antigravity);
+    assert_eq!(agent.model.as_deref(), Some("gemini-4-neon-xhigh"));
+    let (argv, stderr) = f.pane_argv("nova", "agy");
+    let at = argv.iter().position(|a| a == "--effort").unwrap();
+    assert_eq!(argv[at + 1], "xhigh");
+    assert!(!stderr.contains("has no"), "{stderr}");
+}

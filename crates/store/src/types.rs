@@ -202,13 +202,14 @@ pub enum Harness {
     Amp,
     Hermes,
     Openclaw,
+    Antigravity,
     /// Any other program, by command.
     Custom(String),
 }
 
 impl Harness {
     /// The harnesses Axel knows how to drive, in display order.
-    pub const BUILTIN: [Harness; 13] = [
+    pub const BUILTIN: [Harness; 14] = [
         Harness::Claude,
         Harness::Codex,
         Harness::Opencode,
@@ -222,6 +223,7 @@ impl Harness {
         Harness::Amp,
         Harness::Hermes,
         Harness::Openclaw,
+        Harness::Antigravity,
     ];
 
     /// The builtin name, or the custom command.
@@ -240,6 +242,7 @@ impl Harness {
             Harness::Amp => "amp",
             Harness::Hermes => "hermes",
             Harness::Openclaw => "openclaw",
+            Harness::Antigravity => "antigravity",
             Harness::Custom(cmd) => cmd,
         }
     }
@@ -275,6 +278,7 @@ impl Harness {
             Harness::Amp => "Amp",
             Harness::Hermes => "Hermes Agent",
             Harness::Openclaw => "OpenClaw",
+            Harness::Antigravity => "Antigravity",
             Harness::Custom(cmd) => cmd,
         }
     }
@@ -284,6 +288,7 @@ impl Harness {
     pub fn program(&self) -> &str {
         match self {
             Harness::Cursor => "cursor-agent",
+            Harness::Antigravity => "agy",
             Harness::Custom(cmd) => cmd.split_whitespace().next().unwrap_or(""),
             other => other.as_str(),
         }
@@ -307,6 +312,7 @@ impl Harness {
             Harness::Amp => &["amp-acp"],
             Harness::Hermes => &["hermes-acp"],
             Harness::Openclaw => &["openclaw", "acp"],
+            Harness::Antigravity => &["agy", "acp"],
         })
     }
 
@@ -320,13 +326,13 @@ impl Harness {
 
     /// The harness CLI's own word for `effort`, when it documents that level:
     /// Claude Code (`--effort`) and Pi (`--thinking`) take all five; Codex
-    /// (`model_reasoning_effort`) and Grok (`--reasoning-effort`) stop at
-    /// xhigh.
+    /// (`model_reasoning_effort`), Grok (`--reasoning-effort`) and
+    /// Antigravity (`--effort`) stop at xhigh.
     pub fn native_effort(&self, effort: Effort) -> Option<&'static str> {
         match (self, effort) {
             (Harness::Claude | Harness::Pi, e) => Some(e.as_str()),
-            (Harness::Codex | Harness::Grok, Effort::Max) => None,
-            (Harness::Codex | Harness::Grok, e) => Some(e.as_str()),
+            (Harness::Codex | Harness::Grok | Harness::Antigravity, Effort::Max) => None,
+            (Harness::Codex | Harness::Grok | Harness::Antigravity, e) => Some(e.as_str()),
             _ => None,
         }
     }
@@ -336,7 +342,7 @@ impl Harness {
     pub fn pane_effort_args(&self, effort: Effort) -> Option<Vec<String>> {
         let level = self.native_effort(effort)?;
         Some(match self {
-            Harness::Claude => vec!["--effort".into(), level.into()],
+            Harness::Claude | Harness::Antigravity => vec!["--effort".into(), level.into()],
             Harness::Codex => vec!["-c".into(), format!("model_reasoning_effort={level}")],
             Harness::Pi => vec!["--thinking".into(), level.into()],
             Harness::Grok => vec!["--reasoning-effort".into(), level.into()],
@@ -345,12 +351,14 @@ impl Harness {
     }
 
     /// Arguments to pass to [`Self::program`] to read this harness's plan
-    /// limits, and the prefix its plans are named with: Antigravity (a custom
-    /// harness whose program is `agy`) answers `agy --print /usage`, and its
+    /// limits, and the prefix its plans are named with: Antigravity answers
+    /// `agy --print /usage`, and its
     /// buckets are kept as `agy <bucket>`. `None` for harnesses without a
     /// plan-limits command of their own.
     pub fn plan_limits_command(&self) -> Option<(&'static [&'static str], &'static str)> {
-        if !self.is_builtin() && Path::new(self.program()).file_name().is_some_and(|n| n == "agy") {
+        if matches!(self, Harness::Antigravity)
+            || (!self.is_builtin() && Path::new(self.program()).file_name().is_some_and(|n| n == "agy"))
+        {
             Some((&["--print", "/usage"], "agy"))
         } else {
             None
@@ -373,6 +381,7 @@ impl Harness {
             Harness::Amp => "npm i -g @sourcegraph/amp amp-acp",
             Harness::Hermes => "see https://hermes-agent.nousresearch.com",
             Harness::Openclaw => "see https://docs.openclaw.ai/start/getting-started",
+            Harness::Antigravity => "see https://antigravity.google/docs/install?tab=cli",
             Harness::Custom(_) => "",
         }
     }
@@ -382,6 +391,7 @@ impl Harness {
         match self {
             Harness::Claude => "run `claude`, then `/login`".into(),
             Harness::Codex => "run `codex login`".into(),
+            Harness::Antigravity => "run `agy acp --login`".into(),
             Harness::Opencode => "run `opencode auth login`".into(),
             Harness::Goose => "run `goose configure`".into(),
             Harness::Cursor => "run `cursor-agent login`".into(),

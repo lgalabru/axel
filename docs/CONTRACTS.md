@@ -204,11 +204,11 @@ pub enum Relationship { Fork, Subagent, Delegation }
 pub enum AgentColor { Purple, Yellow, Red, Green, Blue, Gray, Orange }                      // the TUI's seven agent colours, in cycle order
 pub enum Effort { Low, Medium, High, Xhigh, Max }                                           // how hard an agent's model thinks; an agent without one runs at its harness's default
 // Not Copy and no ALL: parsing never fails (anything that is not a builtin is Custom).  Serialised as the builtin name or the custom command.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)] pub enum Harness { #[default] Claude, Codex, Opencode, Custom(String) }
-impl Harness { pub const BUILTIN: [Harness; 3]; pub fn as_str(&self) -> &str; pub fn parse(s: &str) -> Harness; pub fn is_builtin(&self) -> bool; pub fn install(&self) -> &str; pub fn login(&self) -> String /* one-line hint shown when it isn't logged in */; }   // FromStr<Err = Infallible>, Display, Serialize/Deserialize as a string
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)] pub enum Harness { #[default] Claude, Codex, Opencode, Goose, Cursor, Pi, Omp, Devin, Grok, Kimi, Amp, Hermes, Openclaw, Antigravity, Custom(String) }
+impl Harness { pub const BUILTIN: [Harness; 14]; pub fn as_str(&self) -> &str; pub fn parse(s: &str) -> Harness; pub fn is_builtin(&self) -> bool; pub fn install(&self) -> &str; pub fn login(&self) -> String /* one-line hint shown when it isn't logged in */; }   // FromStr<Err = Infallible>, Display, Serialize/Deserialize as a string
 impl Harness {   // capabilities (ADR 0007)
-    pub fn native_effort(&self, effort: Effort) -> Option<&'static str>;                    // the harness CLI's own word for the level: claude and pi all five; codex and grok all but max; others None
-    pub fn pane_effort_args(&self, effort: Effort) -> Option<Vec<String>>;                  // claude --effort L; codex -c model_reasoning_effort=L; pi --thinking L; grok --reasoning-effort L; None = this pane cannot apply it
+    pub fn native_effort(&self, effort: Effort) -> Option<&'static str>;                    // the harness CLI's own word for the level: claude and pi all five; codex, grok and antigravity all but max; others None
+    pub fn pane_effort_args(&self, effort: Effort) -> Option<Vec<String>>;                  // claude --effort L; codex -c model_reasoning_effort=L; pi --thinking L; grok --reasoning-effort L; antigravity --effort L; None = this pane cannot apply it
     pub fn has_builtin_adapter(&self) -> bool;                                              // claude and codex: their ACP adapter is inside `axel` and takes the effort in `_meta.axel.effort`
     pub fn plan_limits_command(&self) -> Option<(&'static [&'static str], &'static str)>;   // (args, plan prefix) when the harness CLI can be asked for plan limits (`agy` → `(["--print", "/usage"], "agy")`); others None
 }
@@ -782,3 +782,10 @@ pub enum Outcome { Launch(LaunchRequest), FocusSession(String), OpenLog(String /
 //            pub summon: &'a dyn Fn(&str /*thread_id*/, &str /*agent name*/, &str /*text*/) -> anyhow::Result<String /*session_id*/>
 ```
 Thread view: header (title · agents with state glyphs · env · tokens · $), timeline from `thread_items` + `turns` (turns used only when a session has no local items anywhere, not merely outside the latest 500-item window), folds for consecutive ToolCall items between prose, Space/→ expands a fold, Shift-Space folds all, `l` → `Outcome::OpenLog(session_id of item under cursor or latest live)`, pending Permission/Question rendered inline with options; ↑/↓ moves, Enter on a pending item picks the highlighted option → `send(Answer)`; composer at the bottom: Enter → `send(Prompt)` to the thread's latest live managed session, or `summon()` when text starts with `@name` (or when no live session exists: summon the thread's last agent); Esc → Dashboard. Dashboard: Enter on a thread → `Screen::Thread`. Poll every 300 ms while a session is live.
+
+Antigravity is the builtin harness `antigravity`, also parsed as `agy`.
+Its CLI is `agy`, its managed command is `agy acp`, and its ACP override is
+`AXEL_ACP_ANTIGRAVITY`. Model identifiers pass through unchanged, including
+`antigravity/gemini-4-neon-xhigh`. Its plan-limits command remains
+`agy --print /usage` with the `agy` bucket prefix. Custom absolute paths
+to `agy` retain that quota behavior.

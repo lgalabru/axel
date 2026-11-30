@@ -55,8 +55,7 @@ transcript at each hook.
 - **Other sessions**: when native logs are unavailable, Axel uses the reported usage.
   A missing or unreadable log keeps its last good reconciliation.
 - **Plan limits**: reported by the harnesses themselves as they run, and kept locally. A
-  window that started over shows as `new` until the next report. Antigravity (a custom
-  harness whose program is `agy`) is asked with `agy --print /usage` when its managed
+  window that started over shows as `new` until the next report. Antigravity is asked with `agy --print /usage` when its managed
   session starts and after each turn, at most once every five minutes; that starts no
   agent turn and spends no quota. If the read fails, the last values stay.
 
