@@ -1138,3 +1138,38 @@ outside a repository, the turn simply has no checkpoint.
   numbers. Why turns and not commits, and what to borrow from Entire's commit-time
   design: `adr/0001-turn-checkpoints-not-commit-checkpoints.md`.
 
+## Local swarm admission and replay
+
+`axel-swarm` implements the first foundation of
+[RFD 0008](rfd/0008-bounded-swarms.md). It is a library with deterministic command
+application and a local SQLite journal. It does not start agents or expose a
+swarm command yet. Existing teams and messages retain their current behavior.
+
+A run identifies a root thread, controller environment and finite resource
+policy. Tasks declare existing dependencies. Admission allocates a unique
+attempt generation and reserves active capacity and estimated spend atomically.
+Waiting parents retain their spend reservation while yielding active capacity.
+
+Every write takes an immediate SQLite transaction, replays the bounded journal,
+validates the command and commits its receipt. Request keys are idempotent.
+The host can launch only after a fresh `BeginLaunch` receipt. A repeated receipt
+requires reconciliation and never authorizes another process start.
+
+Lease expiry rejects stale results while retaining capacity and spend.
+Host observations resolve launching or unknown attempts to a known session or a
+confirmed exit. Only exit releases reservations. Evidence submission, confirmed
+exit and explicit trusted-host acceptance are separate steps. Cancellation
+remains pending until every launched attempt has a confirmed exit.
+
+The library trusts its host to verify authority, process identity and evidence.
+The run snapshot returned to a caller is a read model, not a writable authority.
+Its journal is local control state; it is not replicated claim authority.
+See [ADR 0013](adr/0013-local-swarm-controller.md) and the
+[API contract](CONTRACTS.md#axel-swarm-local-run-foundation).
+
+Replay is deliberately bounded for the small-run pilot. At the implementation
+ceilings, 4353 entries of at most 16 KiB plus framing occupy about 69 MiB on disk
+before SQLite overhead; decoding also holds strings and task state in memory.
+Each command performs linear replay and one commit. For a six-start pilot,
+commit latency is expected to dominate CPU. No network or model work occurs.
+Measure before adding snapshots or batching, which complicate recovery.

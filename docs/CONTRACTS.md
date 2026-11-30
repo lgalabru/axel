@@ -789,3 +789,130 @@ Its CLI is `agy`, its managed command is `agy acp`, and its ACP override is
 `antigravity/gemini-4-neon-xhigh`. Its plan-limits command remains
 `agy --print /usage` with the `agy` bucket prefix. Custom absolute paths
 to `agy` retain that quota behavior.
+
+## axel-swarm: local run foundation
+
+This crate owns a local controller journal, separate from the replicated signed
+log. It starts no processes and does not yet expose CLI or MCP commands.
+A trusted host is responsible for authentication, effective policy, process
+identity and evidence verification. Caller-supplied time is milliseconds from a
+monotonic nondecreasing wall-clock observation. Rejected requests change nothing.
+
+`RunStore::open(path)` opens a SQLite journal.
+`create(spec)` inserts a validated, unique run.
+`execute(run_id, request)` takes an immediate transaction, replays the bounded
+journal, checks request identity, applies the command and commits its receipt
+before returning. Same ID and request returns the original receipt. Reusing an
+ID with different content is refused. `state(run_id)` returns the replayed state.
+A read transaction pins the run and its commands to one database snapshot.
+
+Identifiers are scoped to a run: task and attempt IDs are nonzero u32 counters.
+Run and request keys are nonempty UTF-8 strings of at most 128 bytes.
+One run holds at most 128 tasks, 256 attempts and 4096 ordinary commands.
+One encoded request is at most 16 KiB. These implementation ceilings keep replay
+bounded for the initial small-run pilot. Caller policy may choose smaller bounds.
+Exit acknowledgements and cancellation have reserved journal capacity.
+
+`RunSpec` carries run ID, root thread, controller environment and `Limits`:
+active workers, total starts, task count, depth, command count, estimated spend
+in microdollars, lease duration in milliseconds and absolute deadline.
+All limits are finite and positive. No run dispatches beyond its deadline.
+
+Commands: post a task with existing dependencies; admit an attempt with a spend
+reservation and optional parent; begin launch; observe a live session, an
+unknown outcome or a confirmed exit with actual usage; renew a lease; set a
+running parent waiting; submit evidence; accept a verified candidate; pause,
+resume and cancel. Closed states and observations are Rust enums.
+A receipt contains the assigned task/attempt ID or an acknowledgement.
+
+Beginning launch is a one-time transition from reserved to launching.
+The host must only spawn after that committed transition, never on an
+idempotent retry receipt. Pending launching/running attempts after controller
+restart require reconciliation, not automatic launch.
+Observing unknown retains resources. Exit is terminal, releases reservations
+and records usage exactly once. Contradictory terminal observations are refused.
+Waiting parents release active capacity but retain their spend reservation;
+resuming requires capacity. Unknown waiting parents conservatively regain
+capacity accounting, even if that temporarily exceeds admission limits.
+
+Tasks name the current attempt generation. Evidence submission and acceptance
+require that generation and an unexpired lease. Acceptance also requires a
+confirmed exit and explicit evidence. Lease expiry never releases resources.
+Cancellation prevents admission, stays pending while any worker lacks a confirmed
+exit and completes only after all attempts exit. Reserved, unlaunched attempts
+can be cancelled without a host acknowledgement. Actual spend can exceed an
+estimate; later admission accounts for it and may be refused.
+
+Public Rust shapes live in `crates/swarm/src/types.rs`:
+
+```rust
+pub struct TaskId(pub u32);
+pub struct AttemptId(pub u32);
+pub struct Limits {
+    pub active_max: u32, pub starts_max: u32, pub tasks_max: u32,
+    pub depth_max: u32, pub commands_max: u32,
+    pub spend_microusd_max: u64, pub lease_ms: u64, pub deadline_ms: u64,
+}
+pub struct RunSpec {
+    pub run_id: String, pub root_thread: String,
+    pub controller_environment: String, pub limits: Limits,
+}
+pub struct Request { pub request_id: String, pub at_ms: u64, pub command: Command }
+pub enum Command {
+    Post { brief: String, dependencies: Vec<TaskId> },
+    Admit { task: TaskId, parent: Option<AttemptId>, reservation_microusd: u64 },
+    BeginLaunch { attempt: AttemptId },
+    Observe { attempt: AttemptId, observation: Observation },
+    Renew { attempt: AttemptId },
+    SetWaiting { attempt: AttemptId, waiting: bool },
+    Submit { attempt: AttemptId, evidence: String },
+    Accept { attempt: AttemptId },
+    Pause, Resume, Cancel,
+}
+pub enum Observation {
+    Live { session_id: String }, Unknown, Exited { usage_microusd: u64 },
+}
+pub enum Receipt { Task(TaskId), Attempt(AttemptId), Acknowledged }
+pub struct Execution { pub receipt: Receipt, pub is_duplicate: bool }
+pub enum RunPhase { Active, Paused, Cancelling, Cancelled }
+pub enum AttemptPhase {
+    Reserved, Launching, Running { waiting: bool }, Unknown,
+    Exited { usage_microusd: u64 },
+}
+pub struct Task {
+    pub brief: String, pub dependencies: Vec<TaskId>,
+    pub current_attempt: Option<AttemptId>, pub is_accepted: bool,
+}
+pub struct Attempt {
+    pub task: TaskId, pub parent: Option<AttemptId>, pub depth: u32,
+    pub lease_until_ms: u64, pub reservation_microusd: u64,
+    pub evidence: Option<String>, pub session_id: Option<String>, pub phase: AttemptPhase,
+}
+pub struct Run {
+    pub spec: RunSpec, pub phase: RunPhase, pub at_ms: u64,
+    pub tasks: std::collections::BTreeMap<TaskId, Task>,
+    pub attempts: std::collections::BTreeMap<AttemptId, Attempt>,
+    /* private ordinary command count */
+}
+impl Run {
+    pub fn active(&self) -> u32;
+    pub fn committed_microusd(&self) -> u64;
+}
+pub struct RunStore { /* SQLite connection */ }
+impl RunStore {
+    pub fn open(path: &std::path::Path) -> Result<Self, Error>;
+    pub fn create(&mut self, spec: &RunSpec) -> Result<(), Error>;
+    pub fn execute(&mut self, run_id: &str, request: &Request) -> Result<Execution, Error>;
+    pub fn state(&mut self, run_id: &str) -> Result<Run, Error>;
+}
+pub enum Error {
+    Invalid(String), Corrupt(String),
+    Database(rusqlite::Error), Json(serde_json::Error),
+}
+```
+
+Run specifications are stored in a versioned envelope. Unknown versions fail
+closed. Session identity remains attached through uncertainty and exit.
+`Pause` stops admission and launch; existing workers may still renew, wait,
+submit and be accepted. A confirmed exit permits an immediate new attempt;
+otherwise the current claim must expire first.

@@ -150,3 +150,8 @@ provide neither acceptance nor an exact spending guarantee.
   admission and recovery mechanics. Axel should reuse its existing identities
   and session hosts, with one controller first. RFD 0002 remains the coding
   verification layer.
+
+- 2026-11-30: Step 1 now has a local SQLite journal, deterministic admission,
+  attempt fencing, reservations and replay tests in `axel-swarm`.
+  [ADR 0013](../adr/0013-local-swarm-controller.md) accepts the local-controller
+  boundary. Host/CLI/MCP integration and the broader rollout remain discussion.
