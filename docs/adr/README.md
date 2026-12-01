@@ -56,3 +56,4 @@ or a plan with open questions (an RFD).
 | [0011](0011-schema-upgrades-never-lose-data.md) | Opening the database never loses data: copy before upgrading, refuse what we don't understand | accepted |
 | [0012](0012-agents-are-profiles-with-instances-per-machine.md) | An agent is a profile with an instance per machine, and a machine's key is its device key | accepted |
 | [0013](0013-local-swarm-controller.md) | Keep swarm admission under one local controller | accepted |
+| [0014](0014-embed-scoped-headless-agent-sessions.md) | Embed scoped headless agent sessions without the managed host | accepted |
