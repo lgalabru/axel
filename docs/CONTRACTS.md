@@ -916,3 +916,28 @@ closed. Session identity remains attached through uncertainty and exit.
 `Pause` stops admission and launch; existing workers may still renew, wait,
 submit and be accepted. A confirmed exit permits an immediate new attempt;
 otherwise the current claim must expire first.
+
+## axel-core
+
+`run(config, on_update, work)` owns a headless ACP process for the lifetime
+of an asynchronous callback. The callback receives a `Session`, issues
+sequential `prompt` calls and can obtain a cloneable `Cancellation` handle.
+Returning, dropping or timing out the enclosing future closes the process
+group. No background session survives its owner.
+
+`Config` supplies an absolute adapter executable, arguments, working
+directory, an explicit environment, MCP servers and bounded timeouts.
+The child inherits no environment variables. The host advertises neither
+filesystem nor terminal access and cancels every permission request.
+This is protocol policy, not an operating-system sandbox: callers must
+isolate the adapter and constrain its MCP credentials separately.
+
+Updates use the ACP typed schema and a synchronous callback. The callback
+must be fast and nonblocking; errors terminate the connection. Applications
+can `try_send` to their own bounded durable-event ingestion channel. A turn
+has a fixed prompt size; the session has a shared update-count budget. Failed or interrupted
+prompts invalidate the session; only a new session may resume work.
+
+Persistence, inboxes, identities, scheduling and domain authorization belong
+to the embedding application. `axel-acp` default features retain the managed
+CLI host; `axel-core` selects the headless dependency without those features.

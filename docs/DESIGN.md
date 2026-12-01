@@ -1173,3 +1173,30 @@ before SQLite overhead; decoding also holds strings and task state in memory.
 Each command performs linear replay and one commit. For a six-start pilot,
 commit latency is expected to dominate CPU. No network or model work occurs.
 Measure before adding snapshots or batching, which complicate recovery.
+
+## Embedded headless sessions
+
+`axel-core` embeds finite ACP sessions in other applications. It depends on
+`axel-acp` with default features disabled. The `managed` feature preserves
+the existing CLI host, adapters, store projection, identity and Rex support.
+The headless dependency graph includes none of those application crates.
+
+The caller supplies the executable, working directory, environment and MCP
+servers. `run` owns the child process group and drives a scoped callback.
+The callback issues sequential turns and receives typed ACP updates through
+a nonblocking observer. Observer failure, protocol limits and deadlines stop
+the session. Interrupted prompts cannot be retried on the same session.
+Permissions default to cancellation. The process inherits no environment.
+These controls complement an external sandbox; they cannot constrain tools
+implemented inside the adapter itself.
+
+The embedding application owns durable inputs, inboxes, tool authority,
+provider policy and restart recovery. This keeps model supervision outside
+latency-sensitive application loops. There is no database or per-update disk
+I/O in the core. Expected provider latency is seconds; local framing and
+callback dispatch should be small by comparison. Input memory is bounded to
+one 1 MiB frame at the transport edge; the SDK also owns protocol state.
+We make no end-to-end latency claim without a provider benchmark.
+
+See [the crate guide](../crates/core/README.md) for the API and limits and
+[the contract](CONTRACTS.md#axel-core) for ownership guarantees.
