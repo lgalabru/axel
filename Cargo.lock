@@ -218,6 +218,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "axel-core"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "axel-acp",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "axel-i18n"
 version = "0.3.0"
 dependencies = [
