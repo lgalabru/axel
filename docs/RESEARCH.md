@@ -312,3 +312,67 @@ with `agy acp --login` for initial sign-in.
 The [model guide](https://antigravity.google/docs/models/) identifies Neon as
 a model, with `gemini-4-neon-xhigh` as a CLI identifier.
 We use the shared ACP host and its model negotiation. We need no new adapter.
+
+## SkillSpector (2026-12-02)
+
+Cloned `https://github.com/NVIDIA/SkillSpector` and inspected commit
+`6fbea4d5f2500435ae0cd66ee9ca794d89afe927`. This is a source survey, not a
+benchmark or execution of the scanner. The local research checkout is outside
+Axel; upstream code and dependencies are not vendored by this change.
+
+**Execution model.** [`graph.py`](https://github.com/NVIDIA/SkillSpector/blob/6fbea4d5f2500435ae0cd66ee9ca794d89afe927/src/skillspector/graph.py) constructs a
+LangGraph pipeline: input resolution, context building, dependency inspection,
+parallel analyzers, meta-analysis, inspection-ledger finalization, report.
+The development guide's shorter diagram omits two of these stages. Analyzer
+modules are discovered dynamically, with load errors recorded in the registry.
+A Rust implementation can express this fixed pipeline directly without a graph
+framework or dynamic module loading.
+
+**Detection.** The analyzer directory contains lexical pattern families,
+Python AST and taint analysis, YARA, MCP privilege and poisoning checks, and
+semantic analyzers. These are distinct capabilities, not interchangeable layers.
+[`static_patterns_prompt_injection.py`](https://github.com/NVIDIA/SkillSpector/blob/6fbea4d5f2500435ae0cd66ee9ca794d89afe927/src/skillspector/nodes/analyzers/static_patterns_prompt_injection.py)
+combines regular expressions with derived text views and source context.
+[`behavioral_ast.py`](https://github.com/NVIDIA/SkillSpector/blob/6fbea4d5f2500435ae0cd66ee9ca794d89afe927/src/skillspector/nodes/analyzers/behavioral_ast.py)
+uses Python's `ast` and shared canonical-name resolution. Porting the orchestration
+is straightforward; reproducing these language semantics is the substantial work.
+No claim of coverage parity follows from matching rule IDs.
+
+**Evidence and completeness.**
+[`ANALYSIS_RESOURCE_BOUNDS.md`](https://github.com/NVIDIA/SkillSpector/blob/6fbea4d5f2500435ae0cd66ee9ca794d89afe927/docs/ANALYSIS_RESOURCE_BOUNDS.md)
+documents limits on discovery, cached bytes, nested containers, parsers and
+findings. Examples include 10,000 discovered entries, 64 MiB canonical bytes,
+16 MiB per filesystem artifact and nested-container depth 3. Limits account for
+unfinished work rather than making the examined prefix clean.
+[`scan-completeness.md`](https://github.com/NVIDIA/SkillSpector/blob/6fbea4d5f2500435ae0cd66ee9ca794d89afe927/docs/scan-completeness.md) explains why unsupported
+required content must prevent complete coverage, and why ambiguous reconstruction
+can create a limitation without inventing a confirmed injection finding.
+This is the strongest design lesson for Axel.
+
+**Reporting.** [`report.py`](https://github.com/NVIDIA/SkillSpector/blob/6fbea4d5f2500435ae0cd66ee9ca794d89afe927/src/skillspector/nodes/report.py) applies
+suppression, emits reports and computes a bounded risk score. Its scoring uses
+confidence, diminishing repeated-rule contributions and risk floors. Treat that
+score as policy, not a probability of compromise. Preserve coverage independently
+of findings and suppression. JSON, terminal, Markdown and SARIF are output adapters,
+not reasons to couple the core analyzer to a UI library.
+
+**Optional inference.** The provider boundary and LLM analyzer base handle
+structured responses and chunking. The development guide explicitly disables
+`codex_cli` because its read-only sandbox still permits host-file reads. This is
+a useful warning against reusing a normally privileged coding session to inspect
+hostile instructions. An initial Rust design should use no-tools HTTP inference
+only when requested, and retain static evidence if inference fails or disagrees.
+
+**License and validation scope.** The repository carries Apache-2.0 and
+[`THIRD_PARTY_NOTICES.md`](https://github.com/NVIDIA/SkillSpector/blob/6fbea4d5f2500435ae0cd66ee9ca794d89afe927/THIRD_PARTY_NOTICES.md). Any later reuse of rules,
+fixtures or bundled signatures needs its own provenance and notice review.
+The tests include inspection-ledger, Python AST, MCP and safe-skill fixtures;
+these are useful differential-test inputs, not an independent ground truth.
+No upstream install, tests, model calls or package downloads were run.
+
+**Proposed transfer.** Keep immutable input, explicit source spans, bounded work,
+coverage accounting and reproducible reports. Start with a smaller local static
+profile. Defer remote acquisition, dependency fetching, archive expansion,
+full taint analysis and signatures until their failure contracts are defined.
+[RFD 0009](rfd/0009-rust-skill-scanner.md) explores the Rust implementation and
+Axel integration. No architecture decision is accepted by this study.
