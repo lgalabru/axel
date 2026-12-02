@@ -385,4 +385,4 @@ of scheduling from effects and explicit unknown outcomes. Keep Axel's signed
 log, identities, sessions and ACP hosts. We do not propose adopting nanocode's
 provider runtimes, board partitions or WASM infrastructure.
 
-See [RFD 0008](rfd/0008-bounded-swarms.md) for the proposed adaptation.
+See [RFD 0010](rfd/0010-bounded-swarms.md) for the proposed adaptation.

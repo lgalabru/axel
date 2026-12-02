@@ -1,4 +1,4 @@
-# RFD 0008: Bounded swarms over Axel threads and sessions
+# RFD 0010: Bounded swarms over Axel threads and sessions
 
 State: discussion
 Authors: Ludo, sol  ·  Started: 2026-11-30
@@ -155,3 +155,10 @@ provide neither acceptance nor an exact spending guarantee.
   attempt fencing, reservations and replay tests in `axel-swarm`.
   [ADR 0013](../adr/0013-local-swarm-controller.md) accepts the local-controller
   boundary. Host/CLI/MCP integration and the broader rollout remain discussion.
+
+- 2026-12-02: The CLI now provides a fixed research fan-out and synthesis mode,
+  with a live Rex/terminal panel, cancellation and conservative restart behavior.
+  This delivers a usable subset of steps 2 and 3. Recursive delegation, MCP task
+  board control and verified coding remain future work. The record is numbered
+  0010 because main already used 0008 for declutter and 0009 is proposed for
+  SkillSpector research.

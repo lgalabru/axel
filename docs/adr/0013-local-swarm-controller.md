@@ -4,7 +4,7 @@ Status: accepted (2026-11-30)
 
 ## Context
 
-[RFD 0008](../rfd/0008-bounded-swarms.md) needs bounded spawning and task
+[RFD 0010](../rfd/0010-bounded-swarms.md) needs bounded spawning and task
 ownership over existing Axel sessions. Signed events replicate by union.
 Two disconnected devices cannot make an exclusive task claim by independently
 updating their local projections. Process creation can succeed before its
