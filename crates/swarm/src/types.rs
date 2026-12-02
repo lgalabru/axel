@@ -143,7 +143,7 @@ pub struct Attempt {
     pub phase: AttemptPhase,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Run {
     pub spec: RunSpec,
     pub phase: RunPhase,

@@ -1194,9 +1194,9 @@ See [the crate guide](../crates/core/README.md) for the API and limits and
 ## Local swarm admission and replay
 
 `axel-swarm` implements the first foundation of
-[RFD 0008](rfd/0008-bounded-swarms.md). It is a library with deterministic command
-application and a local SQLite journal. It does not start agents or expose a
-swarm command yet. Existing teams and messages retain their current behavior.
+[RFD 0010](rfd/0010-bounded-swarms.md). The library supplies deterministic command
+application and a local SQLite journal. The CLI adds a local research controller
+and a dedicated live panel. Existing teams and messages retain their behavior.
 
 A run identifies a root thread, controller environment and finite resource
 policy. Tasks declare existing dependencies. Admission allocates a unique
@@ -1226,3 +1226,50 @@ before SQLite overhead; decoding also holds strings and task state in memory.
 Each command performs linear replay and one commit. For a six-start pilot,
 commit latency is expected to dominate CPU. No network or model work occurs.
 Measure before adding snapshots or batching, which complicate recovery.
+
+### Launch a research swarm
+
+Run `axel swarm start "Investigate this module" --agents scout,critic --budget-usd 5`.
+Use names from `axel agent ls`. Each profile needs a local ACP adapter. The first
+agent also writes the final synthesis. Two through four agents are supported;
+`--workers 2` and `--minutes 30` bound concurrency and elapsed time. Each worker
+gets one turn in Plan mode. This is research mode, not verified code promotion.
+
+Start creates an ordinary thread and a detached local controller. In Rex it
+opens a floating swarm panel automatically. Elsewhere it watches in the current
+terminal. The panel shows queued, working, report-ready, failed and unknown
+attempts, plus progress and accounted spend. `q` detaches, `c` cancels and `t`
+opens the thread in Rex. `axel swarm watch RUN` reopens the panel. The final
+synthesis and full worker transcripts live in the thread. The synthesis receives
+bounded report excerpts with session and turn references, not entire transcripts.
+
+The controller holds an OS file lock, commits launch intent, prepares a managed
+session and owns the host child directly. The host exits after one turn and
+reaps its adapter before successful exit. It also has an independent timeout,
+so loss of the controller does not remove the worker deadline. A restarted
+controller treats previously launched workers as unknown until their host's
+atomic completion receipt proves adapter cleanup. It can then recover their
+reports without starting them again. Unlaunched reservations may still start;
+ambiguous launches never do. Cancellation retains unknown reservations.
+
+Each turn reserves an equal share of the owner-supplied estimate. Reported cost
+estimates replace reservations after confirmed exit; missing cost retains the
+whole reservation as an estimate. The panel labels this explicitly. Provider
+native children and escaped processes are outside this pilot's control. Plan
+mode and disabled Axel MCP servers narrow permissions but are not an OS sandbox.
+The controller accepts a successful nonempty research report as synthesis input,
+not as proof of correctness or permission to merge code.
+
+No recursive delegation or arbitrary DAG authoring is exposed by this mode yet.
+The admission library retains those primitives for the later workflows in
+RFD 0010. No model call is made by the test suite.
+
+
+For this five-turn pilot, model round trips dominate expected latency. The
+controller polls at 250 ms, the view at one second. Each journal operation
+replays at most 128 ordinary commands for this mode, each bounded by 16 KiB;
+five reports retain at most 20 KiB of evidence. Existing host transcript storage
+has its own limits and is not included in that estimate. We make no throughput
+claim without a provider benchmark. Signed-event appends take the SQLite writer
+lock before reading, avoiding stale WAL snapshot upgrades between parallel hosts.
+See [ADR 0015](adr/0015-research-swarm-mode.md).

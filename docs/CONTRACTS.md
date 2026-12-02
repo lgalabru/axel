@@ -895,7 +895,7 @@ CLI host; `axel-core` selects the headless dependency without those features.
 ## axel-swarm: local run foundation
 
 This crate owns a local controller journal, separate from the replicated signed
-log. It starts no processes and does not yet expose CLI or MCP commands.
+log. The library starts no processes; the CLI controller below owns managed hosts.
 A trusted host is responsible for authentication, effective policy, process
 identity and evidence verification. Caller-supplied time is milliseconds from a
 monotonic nondecreasing wall-clock observation. Rejected requests change nothing.
@@ -1018,3 +1018,42 @@ closed. Session identity remains attached through uncertainty and exit.
 `Pause` stops admission and launch; existing workers may still renew, wait,
 submit and be accepted. A confirmed exit permits an immediate new attempt;
 otherwise the current claim must expire first.
+
+### Local research swarm controller
+
+`axel swarm start BRIEF --agents scout,critic --budget-usd 5` creates a local
+run and an ordinary thread, starts one managed ACP turn per selected agent,
+then one synthesis turn using the first agent. `--workers` bounds concurrent
+turns, `--minutes` bounds elapsed time. The first release accepts two through
+four distinct local profiles. It narrows each session to Plan mode and gives
+workers no Axel MCP server. It does not promise control of provider-native
+children or an operating-system read-only sandbox.
+
+`status RUN --json`, `watch RUN`, `cancel RUN` and `resume RUN` operate on the
+local journal. Start opens a dedicated Rex terminal panel, or watches inline
+outside Rex. `--no-watch` starts without opening a view. Watch displays tasks,
+current sessions, outcomes and estimated budget accounting; `q` detaches and
+`c` requests cancellation. Ordinary thread views retain the full transcripts.
+
+The immutable local plan lives alongside the journal under `AXEL_HOME/swarms`.
+A per-run OS file lock admits one supervisor. Each fresh launch intent commits
+before session preparation and process creation. A restarted supervisor never
+relaunches an ambiguous intent: it marks it unknown and preserves reservations.
+Known live sessions receive stop requests on cancellation. Successful host exit
+or an atomically published host completion receipt confirms adapter cleanup and
+releases resources. Receipts carry the exact session identity and are published
+only after cleanup. Resume can recover those results without relaunching work. Unknown outcomes remain
+visible. Missing usage conservatively charges the reservation, explicitly an
+estimate rather than a measured bill. Finishing a research turn accepts its
+nonempty report for synthesis only, never as verified code or a proven claim.
+
+`LaunchOptions.mode_cap` can narrow a session without editing its profile.
+`HostConfig.single_turn` stops after the first turn and disables queued follow-up
+work. `session host --single-turn` runs without the Axel MCP server. `HostConfig.session_timeout` supplies an independent host deadline, required and
+bounded to one hour for single-turn hosts. Normal
+hosts retain their existing behavior. Host success requires adapter cleanup.
+
+
+Parallel managed hosts append signed events using an immediate SQLite transaction.
+They acquire the writer before reading projection state, so WAL snapshot upgrades
+do not discard events under contention. Existing busy timeouts bound the wait.

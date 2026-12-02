@@ -166,6 +166,7 @@ dependencies = [
  "axel-mcp",
  "axel-rex",
  "axel-store",
+ "axel-swarm",
  "axel-tui",
  "base64 0.23.1",
  "chrono",
@@ -175,11 +176,13 @@ dependencies = [
  "dialoguer",
  "dirs",
  "libc",
+ "ratatui",
  "serde",
  "serde_json",
  "syntect",
  "tempfile",
  "tokio",
+ "ulid",
  "unicode-width",
 ]
 

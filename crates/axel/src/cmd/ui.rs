@@ -358,7 +358,7 @@ fn launch_from_launcher(ctx: &Ctx, req: axel_tui::LaunchRequest) -> Result<()> {
     }
     // Inside Rex the launcher pane becomes the agent pane (pane runtime)
     // or the thread view (managed runtime).
-    let opts = launch::LaunchOptions { target: launch::Target::Here, ..Default::default() };
+    let opts = launch::LaunchOptions { mode_cap: None, target: launch::Target::Here, ..Default::default() };
     match launch::launch(ctx, req, opts)? {
         launch::Launched::Managed { thread_id, host_spec: Some(spec), .. } => {
             // Outside Rex: this terminal becomes the host; the view is `axel thread open`.
@@ -1526,7 +1526,7 @@ fn revive(ctx: &Ctx, session: &axel_store::Session, text: &str, attachments: &[s
         attachments: vec![],
     };
     let opts = launch::LaunchOptions {
-        target: launch::Target::NewWindow,
+        mode_cap: None,        target: launch::Target::NewWindow,
         runtime: Some(SessionRuntime::Managed),
         prompt: Some(text.to_string()),
         attachments: attachments.to_vec(),
@@ -1572,7 +1572,7 @@ pub(crate) fn summon_with(ctx: &Ctx, thread_id: &str, agent_name: &str, text: &s
         thread_id: Some(thread.id),
         attachments: vec![],
     };
-    let opts = launch::LaunchOptions { target: launch::Target::NewWindow, runtime: Some(SessionRuntime::Managed), prompt: Some(text.to_string()), attachments: files.to_vec(), work_dir: None, resume };
+    let opts = launch::LaunchOptions { mode_cap: None, target: launch::Target::NewWindow, runtime: Some(SessionRuntime::Managed), prompt: Some(text.to_string()), attachments: files.to_vec(), work_dir: None, resume };
     match launch::launch(ctx, req, opts)? {
         // No Rex to host it in (e.g. summoned from an agent's process): run detached.
         launch::Launched::Managed { session_id, host_spec: Some(spec), .. } => {

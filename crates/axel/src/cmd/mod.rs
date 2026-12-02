@@ -1,5 +1,6 @@
 //! Command dispatch and shared context.
 
+pub(crate) mod swarm;
 mod agent;
 mod claude_profile;
 mod convert;
@@ -86,6 +87,7 @@ impl Ctx {
 pub fn dispatch(cli: Cli) -> Result<()> {
     match cli.command {
         Some(Command::Update) => update::run(),
+        Some(Command::Swarm { command }) => swarm::run(command),
         None => {
             // The first time, with no agent yet: walk through setup, then open.
             if setup::interactive() && Ctx::open().map(|c| setup::needed(&c)).unwrap_or(false) {

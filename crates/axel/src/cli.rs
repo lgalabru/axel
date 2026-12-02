@@ -16,6 +16,11 @@ pub struct Cli {
 pub enum Command {
     /// Install the latest release using https://axel.md/install.
     Update,
+    /// Run and observe a bounded research swarm.
+    Swarm {
+        #[command(subcommand)]
+        command: crate::cmd::swarm::SwarmCommand,
+    },
     /// Run the TUI in the current terminal (what the floating pane runs).
     Ui {
         /// Screen to open on. Defaults to inbox when something needs you, else launcher.
@@ -694,7 +699,15 @@ pub enum ThreadCommand {
 #[derive(Subcommand, Debug)]
 pub enum SessionCommand {
     /// Host a managed (ACP) session: runs in its own pane and prints the raw log.
-    Host { session: String },
+    Host {
+        session: String,
+        #[arg(long, requires = "timeout_seconds")]
+        single_turn: bool,
+        #[arg(long, requires = "single_turn", value_parser = clap::value_parser!(u64).range(1..=3600))]
+        timeout_seconds: Option<u64>,
+        #[arg(long, requires = "single_turn", hide = true)]
+        completion_file: Option<std::path::PathBuf>,
+    },
     /// Bring an agent's session back in this pane, continuing its
     /// conversation (what Rex runs after it restarts).
     Resume { session: String },
