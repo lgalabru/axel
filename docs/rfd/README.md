@@ -48,3 +48,4 @@ An RFD can be rough. It cannot be vague about what question it is asking.
 | [0005](0005-teams.md) | Teams: a named set of agent profiles with skills of its own | idea |
 | [0006](0006-scheduled-work.md) | Scheduled work: messages that arrive in an inbox at a set time | discussion |
 | [0007](0007-web-panes.md) | Web panes: the thread view as a web page inside its Rex pane | discussion |
+| [0009](0009-rust-skill-scanner.md) | A Rust scanner for agent skills | discussion |
