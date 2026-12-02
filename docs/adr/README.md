@@ -57,3 +57,4 @@ or a plan with open questions (an RFD).
 | [0012](0012-agents-are-profiles-with-instances-per-machine.md) | An agent is a profile with an instance per machine, and a machine's key is its device key | accepted |
 | [0014](0014-embed-scoped-headless-agent-sessions.md) | Embed scoped headless agent sessions without the managed host | accepted |
 | [0013](0013-local-swarm-controller.md) | Keep swarm admission under one local controller | accepted |
+| [0015](0015-research-swarm-mode.md) | Ship research swarms as finite managed turns with a live panel | accepted |
