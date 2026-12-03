@@ -1102,3 +1102,11 @@ messages supply detail. Only the selected session supplies progress and kind.
 The root record uses the most urgent agent's detail, with no aggregate percent.
 Swarm watch emits one root and `task/N` children, with accepted tasks divided by
 total tasks as measured progress. Detaching clears the panel's records.
+
+### Thread picker selection
+
+`ThreadPicker.marked: BTreeSet<String>` holds at most `PICK_SELECTION_MAX` IDs,
+currently 1000. Refresh removes missing IDs. Filtering preserves marked IDs.
+`PickAction::ManageMany(Vec<String>, ThreadOp)` applies one operation to a
+snapshot of the marked IDs. Delete confirmation stores that exact set, and any
+other key cancels it. Successful actions unmark their ID; failures stay selected.
