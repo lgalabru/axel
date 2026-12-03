@@ -330,6 +330,8 @@ pub struct ThreadData {
     pub items: Vec<ThreadItem>,
     /// Newest first.
     pub live_sessions: Vec<LiveSession>,
+    /// Stored activity details for the live sessions on this thread.
+    pub session_statuses: Vec<axel_store::Status>,
     /// Name of the agent of the most recent session (live or not), for summon fallback.
     pub last_agent_name: Option<String>,
     /// Every local agent (name, colour): what an `@name` in the composer can summon.

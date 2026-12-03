@@ -14,7 +14,7 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Wrap},
 };
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     time::{Duration, Instant},
 };
 
@@ -129,8 +129,15 @@ pub(super) fn watch(run: &str) -> Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let expires = Instant::now() + WATCH_MAX;
     let mut notice = String::new();
+    let mut previous_activity = String::new();
     while Instant::now() < expires {
         let state = store.state(run)?;
+        let activity = activity_reports(&state, &plan);
+        if activity != previous_activity {
+            io::stdout().write_all(activity.as_bytes())?;
+            io::stdout().flush()?;
+            previous_activity = activity;
+        }
         terminal.draw(|frame| render(frame, &summary(&state, &plan), &notice))?;
         if event::poll(REFRESH)?
             && let Event::Key(key) = event::read()?
@@ -168,6 +175,107 @@ pub(super) fn watch(run: &str) -> Result<()> {
     Ok(())
 }
 
+/// A bounded root plus one child per admitted task, never a percentage of model work.
+fn activity_reports(run: &Run, plan: &Plan) -> String {
+    use axel_rex::osc::{Report, State, encode};
+    assert!(
+        !run.tasks.is_empty(),
+        "a displayed swarm has admitted tasks"
+    );
+    assert!(run.tasks.len() <= super::AGENTS_MAX + 1, "pilot task limit");
+    let completed = run.tasks.values().filter(|task| task.is_accepted).count();
+    let progress = u8::try_from(completed * 100 / run.tasks.len()).expect("percentage fits u8");
+    let mut children = String::new();
+    let mut has_error = false;
+    let mut has_blocked = false;
+    for (id, task) in &run.tasks {
+        let phase = task
+            .current_attempt
+            .and_then(|attempt| run.attempts.get(&attempt))
+            .map(|attempt| &attempt.phase);
+        let (state, message) = task_activity(task.is_accepted, phase, run.phase);
+        has_error |= state == State::Error;
+        has_blocked |= state == State::Blocked;
+        let index = usize::try_from(id.0 - 1).expect("bounded task id");
+        let title = plan
+            .agents
+            .get(index)
+            .map_or("Synthesis", |worker| worker.name.as_str());
+        let record_id = format!("task/{}", id.0);
+        children.push_str(&encode(&Report {
+            state,
+            id: Some(&record_id),
+            app: Some("axel"),
+            title: Some(title),
+            msg: Some(message),
+            ..Default::default()
+        }));
+    }
+    let state = if completed == run.tasks.len() {
+        State::Done
+    } else if run.phase == RunPhase::Cancelled {
+        State::Idle
+    } else if has_error {
+        State::Error
+    } else if has_blocked || run.phase == RunPhase::Paused {
+        State::Blocked
+    } else {
+        State::Working
+    };
+    let message = format!(
+        "{completed}/{} tasks complete · {} active · ${:.2} / ${:.2} estimated{}",
+        run.tasks.len(),
+        run.active(),
+        run.committed_microusd() as f64 / 1_000_000.0,
+        run.spec.limits.spend_microusd_max as f64 / 1_000_000.0,
+        if run.phase == RunPhase::Cancelling {
+            " · stopping"
+        } else {
+            ""
+        }
+    );
+    let title = activity_title(run);
+    let mut reports = encode(&Report {
+        state,
+        app: Some("axel"),
+        title: Some(&title),
+        msg: Some(&message),
+        progress: Some(progress),
+        ..Default::default()
+    });
+    reports.push_str(&children);
+    reports
+}
+
+fn activity_title(run: &Run) -> String {
+    let (_, task) = run.tasks.first_key_value().expect("nonempty tasks");
+    let brief = task.brief.split_once("\n\n").map_or(task.brief.as_str(), |(_, brief)| brief);
+    format!("Swarm: {brief}")
+}
+
+fn task_activity(
+    accepted: bool,
+    phase: Option<&AttemptPhase>,
+    run: RunPhase,
+) -> (axel_rex::osc::State, &'static str) {
+    use axel_rex::osc::State;
+    if accepted {
+        return (State::Done, "Report ready");
+    }
+    if run == RunPhase::Cancelled {
+        return (State::Idle, "Cancelled");
+    }
+    match phase {
+        None => (State::Idle, "Queued"),
+        Some(AttemptPhase::Reserved) => (State::Working, "Reserved"),
+        Some(AttemptPhase::Launching) => (State::Working, "Starting"),
+        Some(AttemptPhase::Running { waiting: false }) => (State::Working, "Researching"),
+        Some(AttemptPhase::Running { waiting: true }) => (State::Blocked, "Waiting for input"),
+        Some(AttemptPhase::Unknown) => (State::Error, "Unknown outcome; inspect worker logs"),
+        Some(AttemptPhase::Exited { .. }) => (State::Error, "Ended without an accepted report"),
+    }
+}
+
 fn render(frame: &mut ratatui::Frame, text: &str, notice: &str) {
     let [body, footer] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(frame.area());
@@ -196,6 +304,14 @@ fn safe_text(text: &str) -> String {
 struct Screen;
 impl Drop for Screen {
     fn drop(&mut self) {
+        // Detaching the view must not leave orphaned worker records in its terminal.
+        let clear = axel_rex::osc::encode(&axel_rex::osc::Report::new(axel_rex::osc::State::Clear));
+        if let Err(error) = io::stdout()
+            .write_all(clear.as_bytes())
+            .and_then(|()| io::stdout().flush())
+        {
+            eprintln!("clearing swarm activity: {error}");
+        }
         if let Err(error) = terminal::disable_raw_mode() {
             eprintln!("restoring terminal input: {error}");
         }
@@ -208,6 +324,89 @@ impl Drop for Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activity_counts_tasks_and_distinguishes_done_cancelled_and_unknown() {
+        use axel_swarm::{Attempt, AttemptId, Limits, RunSpec, RunStore, Task, TaskId};
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = RunStore::open(&dir.path().join("runs.db")).unwrap();
+        journal
+            .create(&RunSpec {
+                run_id: "run".into(),
+                root_thread: "thread".into(),
+                controller_environment: "local".into(),
+                limits: Limits {
+                    active_max: 2,
+                    starts_max: 3,
+                    tasks_max: 3,
+                    depth_max: 1,
+                    commands_max: 128,
+                    spend_microusd_max: 5_000_000,
+                    lease_ms: 1000,
+                    deadline_ms: 2000,
+                },
+            })
+            .unwrap();
+        let mut run = journal.state("run").unwrap();
+        for id in 1..=3 {
+            run.tasks.insert(
+                TaskId(id),
+                Task {
+                    brief: "Instructions\n\nCompare Rust options".into(),
+                    dependencies: vec![],
+                    current_attempt: None,
+                    is_accepted: id == 1,
+                },
+            );
+        }
+        let plan = Plan {
+            version: 1,
+            run_id: "run".into(),
+            cwd: dir.path().into(),
+            agents: vec![
+                super::super::Worker {
+                    name: "scout".into(),
+                    pubkey: "one".into(),
+                },
+                super::super::Worker {
+                    name: "critic".into(),
+                    pubkey: "two".into(),
+                },
+            ],
+            reservation_microusd: 1_000_000,
+            caller: None,
+        };
+        let report = activity_reports(&run, &plan);
+        assert!(report.starts_with("\x1b]7501;state=working:progress=33:app=axel"));
+        assert!(report.contains("state=done:id=task/1"));
+        assert!(report.contains("state=idle:id=task/3"));
+        run.tasks.get_mut(&TaskId(2)).unwrap().current_attempt = Some(AttemptId(1));
+        run.attempts.insert(
+            AttemptId(1),
+            Attempt {
+                task: TaskId(2),
+                parent: None,
+                depth: 1,
+                lease_until_ms: 1000,
+                reservation_microusd: 1_000_000,
+                evidence: None,
+                session_id: None,
+                phase: AttemptPhase::Unknown,
+            },
+        );
+        assert!(activity_reports(&run, &plan).starts_with("\x1b]7501;state=error:"));
+        run.phase = RunPhase::Cancelled;
+        assert!(activity_reports(&run, &plan).starts_with("\x1b]7501;state=idle:"));
+        for task in run.tasks.values_mut() {
+            task.is_accepted = true;
+        }
+        let done = activity_reports(&run, &plan);
+        assert!(done.starts_with("\x1b]7501;state=done:"));
+        assert!(
+            !done.contains("progress="),
+            "terminal states carry no percentage"
+        );
+    }
+
     #[test]
     fn panel_keeps_progress_and_controls_visible_in_a_small_terminal() {
         for (width, height) in [(40, 12), (80, 24)] {

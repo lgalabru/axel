@@ -1292,3 +1292,19 @@ questions. The host marks the session blocked, emits OSC 7501 with
 `kind=question`, and the composer opens the Rex prompt or its pane fallback.
 Selecting an answer sends its label back under Codex's original question ID.
 Choosing to answer in chat leaves an empty answer list, never an invented choice.
+
+### Rex Activity reporting
+
+The visible thread pane reports a root record titled with the thread and one
+child per agent. It preserves the selected live session's status message and
+measured progress. A pending question or current tool summary supplies more
+specific detail. The root highlights the most urgent agent's message without
+combining unrelated percentages. Detail changes replace records without ringing
+again. Existing OSC encoding bounds text and removes terminal control characters.
+
+The swarm panel reports `task/N` children with worker names and a synthesis row.
+Its percentage counts accepted tasks out of admitted tasks, including synthesis.
+Unknown outcomes and unaccepted exited workers report errors, never completion.
+Detaching clears the panel's records. Updates use the existing refresh interval
+and write only when the serialized activity changes, at most six records per
+pilot run. This adds no network calls or model requests to the refresh path.

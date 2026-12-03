@@ -1640,6 +1640,7 @@ pub mod fixtures {
 
     pub fn data() -> ThreadData {
         ThreadData {
+            session_statuses: Vec::new(),
             thread_id: "T1".into(),
             title: "Fix login".into(),
             agents: vec![("Atlas".into(), Some(AgentColor::Purple), axel_store::StatusState::Blocked)],

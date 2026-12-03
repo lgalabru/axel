@@ -643,6 +643,7 @@ pub fn load_thread(store: &Store, owner_pk: &str, thread_id: &str, _now: i64) ->
     for pk in &agent_pks {
         declutter_levels.push((names.name(pk), store.effective_declutter(thread_id, pk).map_err(se)?));
     }
+    let session_statuses = live_sessions.iter().filter_map(|session| statuses.get(&session.id).cloned()).collect();
     Ok(ThreadData {
         thread_id: thread_id.to_string(),
         title,
@@ -652,6 +653,7 @@ pub fn load_thread(store: &Store, owner_pk: &str, thread_id: &str, _now: i64) ->
         cost_usd,
         items,
         live_sessions,
+        session_statuses,
         last_agent_name,
         known_agents,
         declutter,

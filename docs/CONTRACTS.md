@@ -1091,3 +1091,14 @@ existing Rex question prompt with a floating-pane fallback. Selected labels
 are returned as `answers[question_id].answers`. Declining returns an empty
 answer list, with chat available for free text. Requests are limited to 16
 questions and 32 options per question; malformed requests get an RPC error.
+
+### Activity details
+
+`ThreadData::session_statuses: Vec<axel_store::Status>` carries statuses for live
+sessions on the displayed thread. `stream::AgentRecord` adds `message:
+Option<String>` and `progress: Option<u8>`. Records retain the agent's name as
+their title. Pending question text, active tool summaries and stored status
+messages supply detail. Only the selected session supplies progress and kind.
+The root record uses the most urgent agent's detail, with no aggregate percent.
+Swarm watch emits one root and `task/N` children, with accepted tasks divided by
+total tasks as measured progress. Detaching clears the panel's records.

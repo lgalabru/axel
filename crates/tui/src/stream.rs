@@ -293,6 +293,8 @@ pub struct AgentRecord {
     pub id: String,
     pub state: axel_rex::osc::State,
     pub kind: Option<axel_rex::osc::Kind>,
+    pub message: Option<String>,
+    pub progress: Option<u8>,
 }
 
 /// A record per agent with a live session on the thread, from its status,
@@ -325,9 +327,36 @@ pub fn agent_records(d: &crate::model::ThreadData) -> Vec<AgentRecord> {
                 _ => Kind::Permission,
             }
         });
-        out.push(AgentRecord { id, state, kind });
+        let stored = d.session_statuses.iter().filter(|status_row| {
+            status_row.state == status && d.live_sessions.iter().any(|session| {
+                session.id == status_row.session_id && session.agent_name.eq_ignore_ascii_case(&s.agent_name)
+            })
+        }).max_by_key(|status_row| status_row.updated_at);
+        let session = stored.map_or(s.id.as_str(), |row| row.session_id.as_str());
+        let message = activity_message(d, session, state).or_else(|| stored.and_then(|row| {
+            row.msg.as_ref().filter(|msg| !msg.trim().is_empty()).or(row.title.as_ref()).cloned()
+        }));
+        let kind = stored.and_then(|row| row.kind).map(|kind| match kind {
+            axel_store::BlockedKind::Question => Kind::Question,
+            axel_store::BlockedKind::Permission => Kind::Permission,
+            axel_store::BlockedKind::Auth => Kind::Auth,
+        }).or(kind);
+        out.push(AgentRecord { id, state, kind, message, progress: stored.and_then(|row| row.progress) });
     }
     out
+}
+
+/// Prefer the actionable question or current tool over a generic turn label.
+fn activity_message(data: &crate::model::ThreadData, session: &str, state: axel_rex::osc::State) -> Option<String> {
+    use crate::model::{ItemBody, ItemStatus};
+    use axel_rex::osc::State;
+    data.items.iter().rev().filter(|item| item.session_id == session).find_map(|item| {
+        match (&item.body, item.status, state) {
+            (ItemBody::Choice { prompt, .. }, Some(ItemStatus::Pending), State::Blocked) => Some(prompt.clone()),
+            (ItemBody::Tool { summary, .. }, Some(ItemStatus::Running | ItemStatus::Pending), State::Working) => Some(summary.clone()),
+            _ => None,
+        }
+    })
 }
 
 /// The reports that bring Rex from `before` to `now`: changed records in
@@ -336,7 +365,7 @@ pub fn status_reports(before: &[AgentRecord], now: &[AgentRecord]) -> String {
     use axel_rex::osc::{Report, State, encode};
     let mut out = String::new();
     for r in now.iter().filter(|r| !before.contains(r)) {
-        out.push_str(&encode(&Report { state: r.state, id: Some(&r.id), kind: r.kind, progress: None, app: Some("axel"), title: Some(&r.id), msg: None }));
+        out.push_str(&encode(&Report { state: r.state, id: Some(&r.id), kind: r.kind, progress: r.progress, app: Some("axel"), title: Some(&r.id), msg: r.message.as_deref() }));
     }
     for r in before.iter().filter(|r| !now.iter().any(|n| n.id == r.id)) {
         out.push_str(&encode(&Report { state: State::Clear, id: Some(&r.id), kind: None, progress: None, app: None, title: None, msg: None }));
@@ -367,7 +396,8 @@ pub fn root_report(title: &str, agents: &[AgentRecord]) -> String {
     let top = agents.iter().max_by_key(|r| rank(r.state));
     let state = top.map_or(State::Idle, |r| r.state);
     let kind = top.and_then(|r| r.kind);
-    let msg = agents.iter().map(|r| format!("{} {}", r.id, r.state.as_str())).collect::<Vec<_>>().join(" · ");
+    let msg = top.and_then(|record| record.message.as_ref().map(|message| format!("{}: {message}", record.id)))
+        .unwrap_or_else(|| agents.iter().map(|r| format!("{} {}", r.id, r.state.as_str())).collect::<Vec<_>>().join(" · "));
     encode(&Report { state, id: None, kind, progress: None, app: Some("axel"), title: Some(title), msg: (!msg.is_empty()).then_some(msg.as_str()) })
 }
 
@@ -841,12 +871,42 @@ mod tests {
     }
 
     #[test]
+    fn activity_retains_details_and_reports_message_changes() {
+        use base64::Engine;
+        let b64 = |text: &str| base64::prelude::BASE64_STANDARD.encode(text);
+        let mut data = fixtures::data();
+        data.agents[0].2 = crate::model::StatusState::Working;
+        data.items.clear();
+        data.session_statuses.push(axel_store::Status {
+            session_id: data.live_sessions[0].id.clone(), thread_id: data.thread_id.clone(),
+            state: crate::model::StatusState::Working, kind: None, title: Some("turn 1".into()),
+            msg: Some("Reading admission logic".into()), progress: Some(40), updated_at: 1,
+        });
+        let before = agent_records(&data);
+        assert_eq!(before[0].progress, Some(40));
+        let reports = status_reports(&[], &before);
+        assert!(reports.contains("progress=40"));
+        assert!(reports.contains(&b64("Reading admission logic")));
+        assert!(root_report("Research Rust", &before).contains(&b64("atlas: Reading admission logic")));
+        data.session_statuses[0].msg = Some("Checking failure paths".into());
+        let after = agent_records(&data);
+        assert!(!status_reports(&before, &after).is_empty());
+        assert!(!chime(&before, &after), "detail updates do not ring again");
+        data.session_statuses[0].session_id = "ended-session".into();
+        let current = agent_records(&data);
+        assert_eq!(current[0].message, None);
+        assert_eq!(current[0].progress, None, "do not borrow old-session progress");
+    }
+
+    #[test]
     fn each_agent_is_a_record_of_this_pane_and_only_changes_are_sent() {
         use crate::model::{ItemKind, ItemStatus, StatusState};
         let mut d = fixtures::data();
         // The fixture: atlas, live, blocked on a pending permission.
         let recs = agent_records(&d);
-        assert_eq!(recs, vec![AgentRecord { id: "atlas".into(), state: axel_rex::osc::State::Blocked, kind: Some(axel_rex::osc::Kind::Permission) }]);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].state, axel_rex::osc::State::Blocked);
+        assert!(recs[0].message.is_some());
         let first = status_reports(&[], &recs);
         assert!(first.contains("state=blocked:id=atlas:kind=permission:app=axel"), "{first}");
         assert_eq!(status_reports(&recs, &recs), "", "nothing changed, nothing sent");
@@ -932,7 +992,7 @@ mod tests {
     #[test]
     fn the_bell_rings_when_an_agent_finishes_or_waits_for_you() {
         use axel_rex::osc::State;
-        let rec = |id: &str, state| AgentRecord { id: id.into(), state, kind: None };
+        let rec = |id: &str, state| AgentRecord { id: id.into(), state, kind: None, message: None, progress: None };
         let working = [rec("atlas", State::Working), rec("orion", State::Idle)];
         assert!(chime(&working, &[rec("atlas", State::Done), rec("orion", State::Idle)]), "atlas finished");
         assert!(chime(&working, &[rec("atlas", State::Blocked), rec("orion", State::Idle)]), "atlas waits for you");
@@ -946,7 +1006,7 @@ mod tests {
         use axel_rex::osc::{Kind, State};
         use base64::Engine;
         let b64 = |s: &str| base64::prelude::BASE64_STANDARD.encode(s);
-        let rec = |id: &str, state, kind| AgentRecord { id: id.into(), state, kind };
+        let rec = |id: &str, state, kind| AgentRecord { id: id.into(), state, kind, message: None, progress: None };
         let root = root_report("Fix the install", &[rec("atlas", State::Idle, None), rec("orion", State::Working, None)]);
         assert!(root.starts_with("\x1b]7501;state=working:app=axel"), "no id: the root record: {root}");
         assert!(root.contains(&format!(":title={}", b64("Fix the install"))) && root.contains(&format!(":msg={}", b64("atlas idle · orion working"))), "{root}");
@@ -958,7 +1018,7 @@ mod tests {
     #[test]
     fn the_terminal_title_spins_only_while_an_agent_works() {
         use axel_rex::osc::{Kind, State};
-        let rec = |id: &str, state, kind| AgentRecord { id: id.into(), state, kind };
+        let rec = |id: &str, state, kind| AgentRecord { id: id.into(), state, kind, message: None, progress: None };
         let working = [rec("atlas", State::Idle, None), rec("orion", State::Working, None)];
         assert_eq!(terminal_title("Fix the install", &working, 0), "\x1b]2;⠋ Fix the install\x1b\\");
         assert_eq!(terminal_title("Fix the install", &working, 1), "\x1b]2;⠙ Fix the install\x1b\\", "a frame a tick");
