@@ -540,6 +540,12 @@ impl<'a> App<'a> {
     fn on_thread(&mut self, action: ThreadAction) -> Option<Outcome> {
         match action {
             // The thread controls are a floating pane of the composer; inline, nothing opens.
+            ThreadAction::StartSwarm { command } => {
+                if let Some(view) = self.thread.as_mut() {
+                    crate::compose::launch_swarm(self.deps, view, &command);
+                }
+                None
+            }
             ThreadAction::Manage | ThreadAction::OpenTerminal => None,
             ThreadAction::None => None,
             ThreadAction::Quit => Some(Outcome::Quit),

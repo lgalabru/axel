@@ -1273,3 +1273,9 @@ has its own limits and is not included in that estimate. We make no throughput
 claim without a provider benchmark. Signed-event appends take the SQLite writer
 lock before reading, avoiding stale WAL snapshot upgrades between parallel hosts.
 See [ADR 0015](adr/0015-research-swarm-mode.md).
+
+The thread composer also launches research runs with
+`/swarm astra,sol $5 your research brief`. The allowance is required.
+The command uses the thread's workspace and opens the live swarm panel in Rex.
+It is handled locally before agent dispatch. Invalid commands keep their draft
+and show an error. The empty composer advertises the command syntax.

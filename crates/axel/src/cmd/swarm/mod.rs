@@ -134,9 +134,35 @@ fn start(
     minutes: u32,
     no_watch: bool,
 ) -> Result<()> {
+    let run = create_run(
+        brief,
+        names,
+        budget,
+        workers,
+        minutes,
+        std::env::current_dir()?,
+    )?;
+    println!(
+        "Swarm {run}\nBudget: ${budget:.2} estimated; native child work is not accounted separately."
+    );
+    if !no_watch {
+        view::open(&run, Ctx::open()?.rex.as_ref())?;
+    }
+    Ok(())
+}
+
+fn create_run(
+    brief: String,
+    names: Vec<String>,
+    budget: f64,
+    workers: u32,
+    minutes: u32,
+    cwd: PathBuf,
+) -> Result<String> {
     validate_start(&brief, &names, budget, workers, minutes)?;
     let ctx = Ctx::open()?;
     let agents = resolve_agents(&ctx, &names)?;
+    let cwd = cwd.canonicalize()?;
     let budget_microusd = (budget * 1_000_000.0).floor() as u64;
     let starts = u32::try_from(agents.len() + 1).expect("bounded agents");
     ensure!(
@@ -169,7 +195,7 @@ fn start(
     let plan = Plan {
         version: 1,
         run_id: thread.id.clone(),
-        cwd: std::env::current_dir()?.canonicalize()?,
+        cwd,
         agents,
         reservation_microusd: budget_microusd / u64::from(starts),
     };
@@ -179,14 +205,77 @@ fn start(
     save_plan(&plan)?;
     initialize_tasks(&mut store, &plan, &brief)?;
     controller::spawn(&thread.id)?;
-    println!(
-        "Swarm {}\nThread: {}\nBudget: ${budget:.2} estimated; native child work is not accounted separately.",
-        thread.id, thread.id
-    );
-    if !no_watch {
-        view::open(&thread.id, ctx.rex.as_ref())?;
+    Ok(thread.id)
+}
+
+/// Composer requests are local owner actions, not messages to an agent.
+pub(super) fn from_composer(ctx: &Ctx, thread: &str, command: &str) -> Result<String> {
+    owner_only()?;
+    let (names, budget, brief) = parse_composer(command)?;
+    let rex = ctx
+        .rex
+        .as_ref()
+        .context("launch a swarm from the composer inside Rex")?;
+    let cwd = composer_workspace(ctx, thread)?;
+    let run = create_run(brief, names, budget, 2, 30, cwd)?;
+    // Admission has succeeded. A display failure must not invite a second paid run.
+    match view::open(&run, Some(rex)) {
+        Ok(()) => Ok(format!("swarm launched · {run}")),
+        Err(error) => Ok(format!(
+            "swarm {run} launched; panel failed: {error}. Open with axel swarm watch {run}"
+        )),
     }
-    Ok(())
+}
+
+fn composer_workspace(ctx: &Ctx, thread: &str) -> Result<PathBuf> {
+    let projects = ctx.store.thread_projects(thread)?;
+    let Some(project) = projects.first() else {
+        return Ok(std::env::current_dir()?);
+    };
+    let path = if let Some(worktree) = &project.workspace.worktree_path {
+        worktree.clone()
+    } else if let Some(id) = &project.local_project_id {
+        ctx.store
+            .get_project(id)?
+            .context("thread project is unavailable")?
+            .path
+    } else {
+        project.path_hint.clone()
+    };
+    ensure!(
+        path.is_dir(),
+        "thread workspace is unavailable: {}",
+        path.display()
+    );
+    Ok(path)
+}
+
+fn parse_composer(command: &str) -> Result<(Vec<String>, f64, String)> {
+    // Four names plus a brief fit comfortably within the plan metadata budget.
+    const COMMAND_BYTES_MAX: usize = 4096;
+    const USAGE: &str = "use /swarm astra,sol $5 your research brief";
+    ensure!(
+        command.len() <= COMMAND_BYTES_MAX,
+        "swarm command is too long"
+    );
+    let mut rest = command.trim();
+    let mut token = || {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let value = &rest[..end];
+        rest = rest[end..].trim_start();
+        value
+    };
+    ensure!(token() == "/swarm", "{USAGE}");
+    let names: Vec<String> = token().split(',').map(str::to_string).collect();
+    let allowance = token();
+    let budget = allowance
+        .strip_prefix('$')
+        .unwrap_or(allowance)
+        .parse::<f64>()
+        .context(USAGE)?;
+    let brief = rest.to_string();
+    validate_start(&brief, &names, budget, 2, 30)?;
+    Ok((names, budget, brief))
 }
 
 fn attach_workspace(ctx: &Ctx, plan: &Plan, environment: &str) -> Result<()> {
@@ -398,4 +487,42 @@ fn cancel(run: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod composer_tests {
+    use super::*;
+
+    #[test]
+    fn composer_brief_is_literal_and_budget_is_explicit() {
+        let (agents, budget, brief) = parse_composer(
+            "/swarm astra,sol $5 Compare \"Rust\" and Go; $(touch nope)\nKeep citations.",
+        )
+        .unwrap();
+        assert_eq!(agents, ["astra", "sol"]);
+        assert_eq!(budget, 5.0);
+        assert_eq!(
+            brief,
+            "Compare \"Rust\" and Go; $(touch nope)\nKeep citations."
+        );
+        assert!(parse_composer("/swarm astra,sol 5 Compare databases").is_ok());
+    }
+
+    #[test]
+    fn composer_rejects_missing_or_invalid_allowances_and_agents() {
+        for input in [
+            "/swarm",
+            "/swarm astra,sol research",
+            "/swarm astra,sol $5",
+            "/swarm astra $5 research",
+            "/swarm astra,astra $5 research",
+            "/swarm astra,sol $NaN research",
+            "/swarm astra,sol $0 research",
+            "/swarm astra,sol $1001 research",
+            "/swarming astra,sol $5 research",
+        ] {
+            assert!(parse_composer(input).is_err(), "{input}");
+        }
+        assert!(parse_composer(&format!("/swarm astra,sol $5 {}", "x".repeat(4096))).is_err());
+    }
 }

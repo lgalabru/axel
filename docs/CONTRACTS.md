@@ -1057,3 +1057,16 @@ hosts retain their existing behavior. Host success requires adapter cleanup.
 Parallel managed hosts append signed events using an immediate SQLite transaction.
 They acquire the writer before reading projection state, so WAL snapshot upgrades
 do not discard events under contention. Existing busy timeouts bound the wait.
+
+### Composer swarm launch
+
+`ThreadAction::StartSwarm { command: String }` routes a leading `/swarm`
+command locally before agent dispatch. `Deps::start_swarm` is an optional
+`Fn(&str, &str) -> anyhow::Result<String>` callback, taking thread ID and
+command and returning launch status. Errors retain the draft; success clears it.
+The syntax is `/swarm agent1,agent2 $5 research brief`. Budget is explicit USD,
+with an optional `$` prefix. The brief is literal text, without shell parsing.
+The same CLI validation and admission apply. Launch requires Rex, uses the
+thread workspace, and opens the existing live swarm panel. Attachments are
+rejected. A panel-open failure after launch returns the run ID as success so
+retrying the draft cannot accidentally create a duplicate run.

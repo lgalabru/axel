@@ -122,6 +122,7 @@ enum Next {
 /// Carry out what a key asked for.
 fn carry_out(deps: &Deps, thread_id: &str, v: &mut ThreadView, action: ThreadAction, toggle_log: &dyn Fn(&str)) -> Next {
     match action {
+        ThreadAction::StartSwarm { command } => launch_swarm(deps, v, &command),
         ThreadAction::None => {}
         ThreadAction::OpenLog(session_id) => toggle_log(&session_id),
         // The stream pane above reads the switch from the store at its next tick.
@@ -781,4 +782,13 @@ mod tests {
         v.handle_compose_key(key(KeyCode::Up));
         assert_eq!(v.composer.text(), "Fix the login bug");
     }
+}
+
+/// Shared by the docked composer and the inline thread view.
+pub(crate) fn launch_swarm(deps: &Deps, view: &mut ThreadView, command: &str) {
+    let reply = match deps.start_swarm {
+        Some(start) => start(&view.thread_id, command).map_err(|error| format!("{error:#}")),
+        None => Err("swarm launch is unavailable in this view".into()),
+    };
+    view.on_swarm_reply(reply);
 }

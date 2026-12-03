@@ -198,6 +198,8 @@ pub enum ThreadAction {
     Manage,
     /// Ctrl+T: a floating shell in the thread's workspace.
     OpenTerminal,
+    /// An owner command, never forwarded to the selected agent.
+    StartSwarm { command: String },
     /// Ctrl+O: switch declutter on or off for the thread (RFD 0008).
     Declutter(bool),
 }
@@ -256,6 +258,9 @@ pub fn reply_target(data: &ThreadData) -> Option<&crate::model::LiveSession> {
 /// Who `text` would reach, as the composer shows it: the agent's name, with
 /// `+` when it would be summoned onto the thread.
 pub fn target_label(text: &str, data: &ThreadData) -> Option<String> {
+    if text.split_whitespace().next() == Some("/swarm") {
+        return Some("swarm".into());
+    }
     match dispatch(text, data) {
         Dispatch::Prompt { session_id, .. } => data.live_sessions.iter().find(|s| s.id == session_id).map(|s| s.agent_name.to_lowercase()),
         Dispatch::Summon { agent, .. } => Some(format!("+{}", agent.to_lowercase())),
@@ -1398,11 +1403,33 @@ impl ThreadView {
         ThreadAction::Send { session_id, cmd: SendCommand::Answer { item_id, option_id } }
     }
 
+    /// Complete local launch without losing a rejected draft.
+    pub fn on_swarm_reply(&mut self, reply: Result<String, String>) {
+        assert!(self.sending, "swarm reply must follow a launch request");
+        self.sending = false;
+        match reply {
+            Ok(status) => {
+                self.composer.clear();
+                self.set_status(status);
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
     /// Enter (or ^S with `steer`) in the composer.
     fn submit(&mut self, steer: bool) -> ThreadAction {
         let composer_text = self.composer.text();
         if (composer_text.trim().is_empty() && self.attachments.is_empty()) || self.sending {
             return ThreadAction::None;
+        }
+        if composer_text.split_whitespace().next() == Some("/swarm") {
+            if !self.attachments.is_empty() {
+                self.set_error("swarm briefs do not support attachments; remove them first");
+                return ThreadAction::None;
+            }
+            self.sending = true;
+            self.set_status("starting swarm…");
+            return ThreadAction::StartSwarm { command: composer_text };
         }
         let remember = |v: &mut Self| {
             let t = composer_text.trim().to_string();
@@ -1953,6 +1980,32 @@ mod tests {
         let v = ThreadView::new("T1", d);
         assert_eq!(v.mode_session().map(|s| s.id.as_str()), Some("S2"), "Shift+Tab acts on the composer's target");
         assert_eq!(v.target().as_deref(), Some("nova"));
+    }
+
+    #[test]
+    fn swarm_is_local_blocks_double_submit_and_preserves_failed_drafts() {
+        let mut v = ThreadView::new("T1", data());
+        let command = "/swarm nova,atlas $5 inspect the code";
+        assert_eq!(target_label(command, &v.data).as_deref(), Some("swarm"));
+        v.composer.set_text(command);
+        assert_eq!(v.handle_compose_key(key(KeyCode::Enter)), ThreadAction::StartSwarm { command: command.into() });
+        assert_eq!(v.handle_compose_key(key(KeyCode::Enter)), ThreadAction::None);
+        v.on_swarm_reply(Err("adapter missing".into()));
+        assert_eq!(v.composer.text(), command);
+        assert!(matches!(v.handle_compose_key(key(KeyCode::Enter)), ThreadAction::StartSwarm { .. }));
+        v.on_swarm_reply(Ok("swarm launched".into()));
+        assert!(v.composer.text().is_empty());
+        assert!(!v.sending);
+    }
+
+    #[test]
+    fn swarm_rejects_attachments_without_dispatching_or_losing_them() {
+        let mut v = ThreadView::new("T1", data());
+        v.composer.set_text("/swarm nova,atlas $5 inspect this");
+        v.attachments.push(PathBuf::from("report.txt"));
+        assert_eq!(v.handle_compose_key(key(KeyCode::Enter)), ThreadAction::None);
+        assert_eq!(v.attachments.len(), 1);
+        assert!(!v.sending);
     }
 
     #[test]

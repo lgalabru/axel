@@ -1044,9 +1044,9 @@ fn composer_hint(v: &ThreadView) -> &'static str {
     } else if v.is_working() {
         t!("agent is working · Enter sends into its turn · ^S interrupts")
     } else if v.compose_only {
-        t!("message the thread · @name for someone else")
+        t!("message the thread · @name · /swarm agents $budget brief")
     } else {
-        t!("message the thread · @name for someone else · Esc dashboard")
+        t!("message the thread · @name · /swarm agents $budget brief · Esc dashboard")
     }
 }
 
