@@ -1576,7 +1576,8 @@ fn codex_question_blocks_autopilot_and_emits_osc_until_the_owner_answers() {
     assert_eq!(item.content["title"], "Swarm: How did you launch it?");
     assert_eq!(f.store.get_session(&f.session_id).unwrap().unwrap().state, SessionState::Blocked);
     send_ok(&f.cfg.socket_path, Command::Answer { item_id: item.id, option_id: "answer:0".into() });
-    wait_until("codex answered", Duration::from_secs(10), || !f.store.turns(&f.thread_id).unwrap().is_empty());
+    // The turn row is saved before the final OSC record, so it is not a completion barrier.
+    wait_until("codex done OSC", Duration::from_secs(10), || f.pane.text().contains("state=done"));
     assert_eq!(question().unwrap().status, Some(ItemStatus::Answered));
     assert!(f.pane.text().contains("Plain language"));
     let text = f.pane.text();
