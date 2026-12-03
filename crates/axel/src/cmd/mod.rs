@@ -31,6 +31,7 @@ mod team;
 mod text;
 mod thread;
 mod ui;
+mod directory;
 mod undo;
 mod usage;
 mod web;

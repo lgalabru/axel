@@ -38,6 +38,8 @@ pub enum StreamInput {
     Controls,
     /// Ctrl+T: a terminal at the thread's directory.
     Terminal,
+    /// Ctrl+P: the system file manager at the thread directory.
+    Directory,
 }
 
 /// Forward input from the read-only stream (see [`StreamInput`]).
@@ -232,6 +234,8 @@ fn is_ctrl(ev: &Event, c: char) -> bool {
 fn shortcut(ev: &Event) -> Option<StreamInput> {
     if is_ctrl(ev, 'd') {
         Some(StreamInput::Controls)
+    } else if is_ctrl(ev, 'p') {
+        Some(StreamInput::Directory)
     } else if is_ctrl(ev, 't') {
         Some(StreamInput::Terminal)
     } else {
@@ -281,6 +285,7 @@ mod input_tests {
         let ctrl = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
         assert_eq!(shortcut(&ctrl('d')), Some(StreamInput::Controls));
         assert_eq!(shortcut(&ctrl('t')), Some(StreamInput::Terminal));
+        assert_eq!(shortcut(&ctrl('p')), Some(StreamInput::Directory));
         assert_eq!(shortcut(&ctrl('x')), None);
         assert_eq!(shortcut(&Event::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE))), None, "a plain d is text");
     }

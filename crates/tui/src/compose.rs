@@ -155,6 +155,13 @@ fn carry_out(deps: &Deps, thread_id: &str, v: &mut ThreadView, action: ThreadAct
                 open(thread_id);
             }
         }
+        ThreadAction::OpenDirectory => {
+            if let Some(open) = deps.open_directory
+                && let Err(error) = open(thread_id)
+            {
+                v.on_reply(Err(format!("{error:#}")));
+            }
+        }
         ThreadAction::OpenTerminal => {
             if let Some(open) = deps.open_terminal
                 && let Err(e) = open(thread_id)
@@ -534,6 +541,7 @@ mod tests {
             let pending = v.pending_choice();
             assert_eq!(v.handle_compose_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)), ThreadAction::Manage);
             assert_eq!(v.handle_compose_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)), ThreadAction::OpenTerminal);
+            assert_eq!(v.handle_compose_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)), ThreadAction::OpenDirectory);
             assert_eq!(v.composer.text(), draft);
             assert_eq!(v.pending_choice(), pending);
         }

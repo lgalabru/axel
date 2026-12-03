@@ -1110,3 +1110,11 @@ currently 1000. Refresh removes missing IDs. Filtering preserves marked IDs.
 `PickAction::ManageMany(Vec<String>, ThreadOp)` applies one operation to a
 snapshot of the marked IDs. Delete confirmation stores that exact set, and any
 other key cancels it. Successful actions unmark their ID; failures stay selected.
+
+### Open thread directory
+
+`Deps.open_directory: Option<&OpenThreadFn>` handles `ThreadAction::OpenDirectory`.
+`StreamInput::Directory` carries Ctrl+P from the conversation pane. The callback
+resolves the thread directory on each invocation, preferring an existing worktree
+over the project directory, then falling back to the pane's working directory.
+The native file manager runs on the machine hosting Axel.

@@ -554,6 +554,13 @@ impl<'a> App<'a> {
                 }
                 None
             }
+            ThreadAction::OpenDirectory => {
+                if let Some(view) = self.thread.as_mut()
+                    && let Some(open) = self.deps.open_directory
+                    && let Err(error) = open(&view.data.thread_id)
+                { view.on_reply(Err(format!("{error:#}"))); }
+                None
+            }
             ThreadAction::Manage | ThreadAction::OpenTerminal => None,
             ThreadAction::None => None,
             ThreadAction::Quit => Some(Outcome::Quit),
