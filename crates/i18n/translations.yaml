@@ -742,10 +742,10 @@
   zh-Hans: "发送消息以拒绝并重定向智能体 · 按 Tab 回答"
 "agent is working · Enter sends into its turn · ^S interrupts":
   zh-Hans: "智能体正在工作 · Enter 发送到当前轮次 · ^S 打断"
-"message the thread · @name for someone else":
-  zh-Hans: "在话题中发消息 · 用 @name 找其他智能体"
-"message the thread · @name for someone else · Esc dashboard":
-  zh-Hans: "在话题中发消息 · 用 @name 找其他智能体 · Esc 仪表盘"
+"message the thread · @name · /swarm agents $budget brief":
+  zh-Hans: "在话题中发消息 · @name · /swarm 智能体 $预算 任务描述"
+"message the thread · @name · /swarm agents $budget brief · Esc dashboard":
+  zh-Hans: "在话题中发消息 · @name · /swarm 智能体 $预算 任务描述 · Esc 仪表盘"
 "last hour":
   zh-Hans: "最近 1 小时"
 "no tokens spent yet":
