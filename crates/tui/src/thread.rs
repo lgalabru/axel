@@ -198,6 +198,8 @@ pub enum ThreadAction {
     Manage,
     /// Ctrl+T: a floating shell in the thread's workspace.
     OpenTerminal,
+    /// Ctrl+P: the system file manager at the current worktree or project.
+    OpenDirectory,
     /// An owner command, never forwarded to the selected agent.
     StartSwarm { command: String },
     /// Ctrl+O: switch declutter on or off for the thread (RFD 0008).
@@ -629,6 +631,7 @@ impl ThreadView {
         match key.code {
             KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => ThreadAction::Manage,
             KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => ThreadAction::OpenTerminal,
+            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => ThreadAction::OpenDirectory,
             // ^L: show or minimize the session log of the agent you talk to.
             KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => match self.mode_session() {
                 Some(s) => ThreadAction::OpenLog(s.id.clone()),
@@ -842,6 +845,9 @@ impl ThreadView {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> ThreadAction {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('p') {
+            return ThreadAction::OpenDirectory;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         if ctrl && key.code == KeyCode::Char('c') {
