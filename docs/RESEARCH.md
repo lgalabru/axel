@@ -386,3 +386,39 @@ log, identities, sessions and ACP hosts. We do not propose adopting nanocode's
 provider runtimes, board partitions or WASM infrastructure.
 
 See [RFD 0010](rfd/0010-bounded-swarms.md) for the proposed adaptation.
+
+## Rex Activity sidebar, snapshot 2264 (2026-12-03)
+
+Inspected the installed app with `rex client ls --json`,
+`rex -C CLIENT actions --json`, and
+`rex api describe com.superlogical.terminal.program_status --json`.
+The server's API list alone does not list the app's sidebar actions.
+
+The app offers `client.sidebar.activity.toggle`,
+`client.sidebar.activity.by_session`, `client.sidebar.activity.by_priority`,
+and `pane.view_activity`. Notification settings include system notifications,
+Dock badges, sounds and tab indicators, with per-state controls. Discovery
+reads settings schemas, not their current enabled values.
+
+The [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
+uses OSC 7501. Reports carry `state`, optional blocked `kind`, `app`, `title`,
+`msg`, `progress`, and hierarchical `id`. Text is base64-encoded UTF-8.
+Each report replaces its record. `clear` removes a record and descendants.
+Rex decides presentation and notification behavior. Status messages do not
+encode executable actions or arbitrary sidebar widgets.
+
+Axel already emits the protocol in `crates/rex/src/osc.rs`. The host reports
+its task message in `crates/acp/src/host.rs`. The visible thread view in
+`crates/tui/src/stream.rs` emits agent records without message or progress,
+and a root message such as `astra working`. A live API read confirmed that
+shape. To enrich Activity, carry the stored status message and progress into
+those records, using the thread title for the root and agent names for children.
+Swarm task IDs could form bounded child records, with completed-task counts
+as measured progress rather than invented model completion percentages.
+
+Executable actions are a separate client API. `crates/rex/src/control.rs`
+registers them through `client.keymap`, handles `client_perform_requested`,
+and replies to the caller. `crates/axel/src/cmd/rex_link.rs` currently offers
+`axel.describe`, `axel.stop`, `axel.controls`, `axel.agent_log`, and `axel.focus`.
+The inspected API does not establish that these actions can be attached as
+buttons to an Activity row. Existing Rex prompts handle approval and questions.
