@@ -1556,3 +1556,32 @@ fn supervised_host_deadline_does_not_need_the_controller() {
     assert!(!fixture.cfg.socket_path.exists());
     assert!(fixture.pane.text().contains("session deadline reached"));
 }
+
+#[test]
+fn codex_question_blocks_autopilot_and_emits_osc_until_the_owner_answers() {
+    let harness = Harness::Custom(env!("CARGO_BIN_EXE_codex_acp").into());
+    let mut f = fixture(RuntimeMode::Autopilot, harness, None);
+    f.cfg.env.push(("CODEX_EXECUTABLE".into(), env!("CARGO_BIN_EXE_fake_codex").into()));
+    let host = spawn_host(&f);
+    wait_until("codex idle", Duration::from_secs(10), || {
+        f.store.get_session(&f.session_id).unwrap().unwrap().state == SessionState::Idle
+    });
+    send_ok(&f.cfg.socket_path, Command::Prompt { text: "ask".into(), attachments: vec![], steer: false, from: None });
+    let question = || f.store.items(&f.session_id, 0, 100).unwrap().into_iter().find(|item| item.kind == ItemKind::Question);
+    wait_until("codex question and OSC", Duration::from_secs(10), || {
+        question().is_some_and(|item| item.status == Some(ItemStatus::Pending))
+            && f.pane.text().contains("state=blocked:kind=question")
+    });
+    let item = question().unwrap();
+    assert_eq!(item.content["title"], "Swarm: How did you launch it?");
+    assert_eq!(f.store.get_session(&f.session_id).unwrap().unwrap().state, SessionState::Blocked);
+    send_ok(&f.cfg.socket_path, Command::Answer { item_id: item.id, option_id: "answer:0".into() });
+    wait_until("codex answered", Duration::from_secs(10), || !f.store.turns(&f.thread_id).unwrap().is_empty());
+    assert_eq!(question().unwrap().status, Some(ItemStatus::Answered));
+    assert!(f.pane.text().contains("Plain language"));
+    let text = f.pane.text();
+    let after = text.split("state=blocked:kind=question").last().unwrap();
+    assert!(after.contains("state=working") && after.contains("state=done"));
+    send_ok(&f.cfg.socket_path, Command::Stop);
+    host.join().unwrap().unwrap();
+}

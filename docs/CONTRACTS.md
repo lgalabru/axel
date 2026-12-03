@@ -1080,3 +1080,14 @@ The immutable plan records the requesting agent and session. Controllers restore
 that caller on start and resume, preserving parentage, reach, depth and mode
 caps. Sessions on a swarm's thread cannot start nested swarms. Cancel and resume
 remain owner-only. Old plans without a caller retain owner-launched semantics.
+
+### Codex question bridge
+
+Codex `item/tool/requestUserInput` is translated to one ACP
+`session/request_permission` per question, with `answer:` option IDs.
+The host records pending question items even in Autopilot, notifies Rex,
+and emits OSC 7501 `state=blocked:kind=question`. The composer opens the
+existing Rex question prompt with a floating-pane fallback. Selected labels
+are returned as `answers[question_id].answers`. Declining returns an empty
+answer list, with chat available for free text. Requests are limited to 16
+questions and 32 options per question; malformed requests get an RPC error.

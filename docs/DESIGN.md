@@ -1286,3 +1286,9 @@ identity in the plan. Each worker remains a child of the requesting session,
 including after a controller restart. A swarm worker cannot start another swarm.
 This replaces the blanket owner-only start restriction; cancel and resume still
 require the owner.
+
+Codex user-input requests pass through the same pending-question path as Claude
+questions. The host marks the session blocked, emits OSC 7501 with
+`kind=question`, and the composer opens the Rex prompt or its pane fallback.
+Selecting an answer sends its label back under Codex's original question ID.
+Choosing to answer in chat leaves an empty answer list, never an invented choice.
