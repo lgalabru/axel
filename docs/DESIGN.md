@@ -224,7 +224,13 @@ $ axel                               # in any Rex terminal
      goes back to the prompt. Esc in either pane closes both.
    - In that pane, like t3code's sidebar: **Ctrl+S** settles a thread (finished,
      still listed) or reopens a settled one; **Ctrl+X** archives it (hidden; `axel
-     thread reopen` brings it back); **Ctrl+D** twice deletes it. Archive and delete
+     thread reopen` brings it back); **Ctrl+D** twice deletes it. Tab marks a row and moves down; Ctrl+A marks
+     filtered results, up to 1000. Marked rows have checkboxes and a selection count.
+     Filtering keeps the selection, including hidden rows. Esc clears it first.
+     Management shortcuts act on all marked rows, or the cursor when none are marked.
+     Ctrl+S settles a mixed selection and reopens an entirely settled selection.
+     Delete confirms the exact selected set; another key cancels confirmation.
+     Successful operations clear their marks; failures stay selected with an error. Archive and delete
      stop the thread's live sessions first. A deleted thread is a tombstone
      (`state = deleted`): the log is append-only, so it stays in the log but is hidden
      everywhere, including `axel thread ls --all`. The CLI has the same verbs:
