@@ -58,3 +58,4 @@ or a plan with open questions (an RFD).
 | [0014](0014-embed-scoped-headless-agent-sessions.md) | Embed scoped headless agent sessions without the managed host | accepted |
 | [0013](0013-local-swarm-controller.md) | Keep swarm admission under one local controller | accepted |
 | [0015](0015-research-swarm-mode.md) | Ship research swarms as finite managed turns with a live panel | accepted |
+| [0016](0016-agent-requested-research-swarms.md) | Admit agent-requested research swarms through summon policy | accepted |
