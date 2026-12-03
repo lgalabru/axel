@@ -70,6 +70,12 @@ struct Worker {
     pubkey: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct Caller {
+    agent: String,
+    session: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Plan {
     version: u32,
@@ -77,6 +83,8 @@ struct Plan {
     cwd: PathBuf,
     agents: Vec<Worker>,
     reservation_microusd: u64,
+    #[serde(default)]
+    caller: Option<Caller>,
 }
 
 pub fn run(command: SwarmCommand) -> Result<()> {
@@ -88,10 +96,7 @@ pub fn run(command: SwarmCommand) -> Result<()> {
             workers,
             minutes,
             no_watch,
-        } => {
-            owner_only()?;
-            start(brief, agents, budget_usd, workers, minutes, no_watch)
-        }
+        } => start(brief, agents, budget_usd, workers, minutes, no_watch),
         SwarmCommand::Status { run, json } => {
             let mut store = journal()?;
             let state = store.state(&run)?;
@@ -124,6 +129,33 @@ fn owner_only() -> Result<()> {
         "swarm control is owner-only; ask the owner to launch the run"
     );
     Ok(())
+}
+
+fn start_caller(ctx: &Ctx) -> Result<Option<Caller>> {
+    let Some(agent) = super::policy::caller_agent() else {
+        ensure!(
+            super::policy::caller_session().is_none(),
+            "swarm caller session has no agent identity"
+        );
+        return Ok(None);
+    };
+    let session =
+        super::policy::caller_session().context("agent swarm launch requires an Axel session")?;
+    let stored = ctx
+        .store
+        .get_session(&session)?
+        .context("swarm caller session is unknown")?;
+    ensure!(
+        stored.agent_pubkey == agent,
+        "swarm caller identity does not match its session"
+    );
+    ensure!(
+        !directory(&stored.thread_id)?
+            .join("plan.json")
+            .try_exists()?,
+        "swarm workers cannot launch nested swarms"
+    );
+    Ok(Some(Caller { agent, session }))
 }
 
 fn start(
@@ -161,6 +193,7 @@ fn create_run(
 ) -> Result<String> {
     validate_start(&brief, &names, budget, workers, minutes)?;
     let ctx = Ctx::open()?;
+    let caller = start_caller(&ctx)?;
     let agents = resolve_agents(&ctx, &names)?;
     let cwd = cwd.canonicalize()?;
     let budget_microusd = (budget * 1_000_000.0).floor() as u64;
@@ -198,6 +231,7 @@ fn create_run(
         cwd,
         agents,
         reservation_microusd: budget_microusd / u64::from(starts),
+        caller,
     };
     attach_workspace(&ctx, &plan, &spec.controller_environment)?;
     let mut store = journal()?;
@@ -347,6 +381,7 @@ fn resolve_agents(ctx: &Ctx, names: &[String]) -> Result<Vec<Worker>> {
                 agent.device.is_none(),
                 "{name} is remote; this pilot needs local agents"
             );
+            super::policy::check_summon(ctx, &agent.pubkey)?;
             ctx.agent_signer(&agent.pubkey, None)?;
             let adapter = axel_acp::adapter_command(&agent.harness);
             ensure!(

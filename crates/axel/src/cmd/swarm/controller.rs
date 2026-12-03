@@ -34,6 +34,10 @@ pub(super) fn spawn(run: &str) -> Result<()> {
         .current_dir(&plan.cwd)
         .env_remove("AXEL_RESUME")
         .env_remove("AXEL_PROMPT_FROM")
+        // The supervisor restores the admitted caller from the durable plan.
+        .env_remove("AXEL_AGENT")
+        .env_remove("AXEL_SESSION")
+        .env_remove("AXEL_AGENT_NAME")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
@@ -54,6 +58,14 @@ pub(super) fn drive(run: &str) -> Result<()> {
     let plan = load_plan(run)?;
     let mut store = journal()?;
     let mut ctx = Ctx::open()?;
+    let _caller = match &plan.caller {
+        Some(caller) => {
+            let guard = super::super::policy::act_as(&caller.agent, Some(&caller.session));
+            super::start_caller(&ctx)?;
+            guard
+        }
+        None => super::super::policy::act_as_owner(),
+    };
     // The controller owns child processes directly, never hidden Rex terminals.
     ctx.rex = None;
     ensure!(

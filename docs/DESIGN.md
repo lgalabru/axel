@@ -1279,3 +1279,10 @@ The thread composer also launches research runs with
 The command uses the thread's workspace and opens the live swarm panel in Rex.
 It is handled locally before agent dispatch. Invalid commands keep their draft
 and show an error. The empty composer advertises the command syntax.
+
+An agent can also run `axel swarm start` when the owner asks in plain language.
+We admit the request under that agent's existing summon policy and persist its
+identity in the plan. Each worker remains a child of the requesting session,
+including after a controller restart. A swarm worker cannot start another swarm.
+This replaces the blanket owner-only start restriction; cancel and resume still
+require the owner.

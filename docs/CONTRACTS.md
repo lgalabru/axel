@@ -1070,3 +1070,13 @@ The same CLI validation and admission apply. Launch requires Rex, uses the
 thread workspace, and opens the existing live swarm panel. Attachments are
 rejected. A panel-open failure after launch returns the run ID as success so
 retrying the draft cannot accidentally create a duplicate run.
+
+### Agent-requested swarm launch
+
+A regular agent may start a research run from a plain-language owner request.
+Start requires a known caller session matching its agent identity. Admission
+checks the existing summon policy for every worker before creating a run.
+The immutable plan records the requesting agent and session. Controllers restore
+that caller on start and resume, preserving parentage, reach, depth and mode
+caps. Sessions on a swarm's thread cannot start nested swarms. Cancel and resume
+remain owner-only. Old plans without a caller retain owner-launched semantics.

@@ -219,7 +219,7 @@ fn restart_recovers_completed_hosts_without_duplicate_starts() {
 }
 
 #[test]
-fn invalid_or_agent_requested_runs_start_nothing() {
+fn invalid_or_unidentified_agent_requested_runs_start_nothing() {
     let fixture = Fixture::new();
     for agents in ["scout,scout", "missing,critic", "scout"] {
         assert!(
@@ -255,6 +255,104 @@ fn invalid_or_agent_requested_runs_start_nothing() {
         .unwrap();
     assert!(!output.status.success());
     assert!(!fixture.home.path().join("swarms/runs.db").exists());
+}
+
+fn caller_session(fixture: &Fixture) -> (axel_store::Store, axel_store::Session) {
+    let peer = fixture.home.path().join("peer");
+    fixture.ok(&["agent", "new", "coordinator", peer.to_str().unwrap()]);
+    let store = axel_store::Store::open(&fixture.home.path().join("axel.db")).unwrap();
+    let keys =
+        axel_identity::Keystore::open_at(fixture.home.path().join("secrets.json"), false).unwrap();
+    let caller = store.agent_by_name("coordinator").unwrap().unwrap();
+    let key = keys
+        .agent(&caller.pubkey.parse().unwrap())
+        .unwrap()
+        .unwrap();
+    let thread = store
+        .create_thread(&keys.owner().unwrap(), "owner request", "research", None)
+        .unwrap();
+    let environment = store.local_environment().unwrap();
+    let session = store
+        .start_session(
+            &key,
+            &axel_store::NewSession {
+                thread_id: thread.id,
+                agent_pubkey: caller.pubkey,
+                environment_id: environment.id,
+                environment_label: environment.label,
+                project_repo_key: None,
+                harness: caller.harness,
+                runtime_mode: axel_store::RuntimeMode::Plan,
+                resumed_from: None,
+                runtime: axel_store::SessionRuntime::Managed,
+            },
+        )
+        .unwrap();
+    (store, session)
+}
+
+#[test]
+fn agent_requested_swarm_preserves_policy_parentage_and_rejects_nested_runs() {
+    let fixture = Fixture::new();
+    let (store, caller) = caller_session(&fixture);
+    let start = |agent: &str, session: &str| {
+        fixture
+            .command(&[
+                "swarm",
+                "start",
+                "research",
+                "--agents",
+                "scout,critic",
+                "--budget-usd",
+                "1",
+                "--minutes",
+                "1",
+                "--no-watch",
+            ])
+            .env("AXEL_AGENT", agent)
+            .env("AXEL_SESSION", session)
+            .output()
+            .unwrap()
+    };
+    let denied = start(&caller.agent_pubkey, &caller.id);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("may not reach"));
+    assert!(!fixture.home.path().join("swarms/runs.db").exists());
+    store
+        .set_agent_policy(
+            &caller.agent_pubkey,
+            &axel_store::AgentPolicy {
+                reach: axel_store::Reach::Anyone,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mismatch = start("wrong-agent", &caller.id);
+    assert!(!mismatch.status.success());
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("does not match"));
+    let output = start(&caller.agent_pubkey, &caller.id);
+    success(&output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let run = text.lines().next().unwrap().strip_prefix("Swarm ").unwrap();
+    fixture.wait(run, |state| {
+        state.tasks.values().all(|task| task.is_accepted)
+    });
+    let sessions = store
+        .list_sessions(axel_store::SessionFilter {
+            thread_id: Some(run.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(sessions.len(), 3);
+    for session in &sessions {
+        assert_eq!(store.session_depth(&session.id).unwrap(), 1);
+        assert_eq!(session.runtime_mode, axel_store::RuntimeMode::Plan);
+    }
+    let nested = start(&sessions[0].agent_pubkey, &sessions[0].id);
+    assert!(!nested.status.success());
+    assert!(String::from_utf8_lossy(&nested.stderr).contains("cannot launch nested"));
+    fixture.ok(&["swarm", "resume", run]);
+    assert_eq!(fixture.state(run).attempts.len(), 3);
 }
 
 const PEER: &str = r#"#!/usr/bin/python3
