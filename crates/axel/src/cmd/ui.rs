@@ -252,6 +252,7 @@ pub fn run_inline(screen: Option<ScreenArg>, thread: Option<String>) -> Result<(
     let is_prompt = peer.as_ref().is_some_and(|p| p.i_am_prompt);
     let fit_prompt_ref: Option<&dyn Fn(axel_tui::PromptSize)> = if is_prompt { Some(&fit_prompt) } else { None };
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
+    let open_directory = |thread: &str| super::directory::open(&ctx, thread);
     let deps = Deps {
         store: &ctx.store,
         keystore: &ctx.keystore,
@@ -265,7 +266,7 @@ pub fn run_inline(screen: Option<ScreenArg>, thread: Option<String>) -> Result<(
         fit_prompt: fit_prompt_ref,
         manage_thread: Some(&manage_thread),
         open_controls: None,
-        start_swarm: Some(&start_swarm), open_terminal: None,
+        start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory),
     };
     let outcome = axel_tui::run(deps, initial)?;
     finish(&ctx, outcome, peer.as_ref())
@@ -573,6 +574,12 @@ fn stream_with_input(ctx: &Ctx, thread_id: &str) -> Result<()> {
             axel_tui::StreamInput::Text(text) => text,
             axel_tui::StreamInput::Controls => {
                 open_controls(rex, thread_id);
+                return Ok(());
+            }
+            axel_tui::StreamInput::Directory => {
+                if let Err(error) = super::directory::open(ctx, thread_id) {
+                    eprintln!("axel: {error:#}");
+                }
                 return Ok(());
             }
             axel_tui::StreamInput::Terminal => {
@@ -924,7 +931,8 @@ pub fn run_compose(thread_id: &str) -> Result<()> {
     };
     let open_terminal = |thread_id: &str| open_thread_terminal(&ctx, thread_id);
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
-    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: Some(&open_controls), start_swarm: Some(&start_swarm), open_terminal: Some(&open_terminal) };
+    let open_directory = |thread: &str| super::directory::open(&ctx, thread);
+    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: Some(&open_controls), start_swarm: Some(&start_swarm), open_terminal: Some(&open_terminal), open_directory: Some(&open_directory) };
     let (stream, usage) = ctx.rex.as_ref().map(composer_neighbours).unwrap_or_default();
     if let (Some(rex), Some(stream), Some(usage)) = (&ctx.rex, &stream, &usage) {
         fit_usage_pane(rex, usage, stream);
@@ -1131,7 +1139,8 @@ pub fn run_ask(thread_id: &str, item_id: &str) -> Result<()> {
     let summon = |_: &str, _: &str, _: &str, _: &[std::path::PathBuf]| -> Result<String> { anyhow::bail!("not from here") };
     let runtime_label = |h: &axel_store::Harness| launch::runtime_label(h);
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
-    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None };
+    let open_directory = |thread: &str| super::directory::open(&ctx, thread);
+    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory) };
     let ask = |pick: &axel_rex::prompt::Pick, stop: &dyn Fn() -> bool| rex.ask(pick, stop).map_err(anyhow::Error::from);
     match axel_tui::run_rex_question(&deps, thread_id, item_id, &ask)? {
         axel_tui::RexQuestion::Answered | axel_tui::RexQuestion::Left => Ok(()),
@@ -1238,7 +1247,8 @@ pub fn run_answer(thread_id: &str, item_id: &str) -> Result<()> {
     let summon = |_: &str, _: &str, _: &str, _: &[std::path::PathBuf]| -> Result<String> { anyhow::bail!("not from here") };
     let runtime_label = |h: &axel_store::Harness| launch::runtime_label(h);
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
-    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None };
+    let open_directory = |thread: &str| super::directory::open(&ctx, thread);
+    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory) };
     let res = axel_tui::run_answer(deps, thread_id, item_id);
     close_own_layer(&ctx);
     res

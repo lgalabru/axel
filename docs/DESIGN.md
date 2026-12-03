@@ -1314,3 +1314,11 @@ Unknown outcomes and unaccepted exited workers report errors, never completion.
 Detaching clears the panel's records. Updates use the existing refresh interval
 and write only when the serialized activity changes, at most six records per
 pilot run. This adds no network calls or model requests to the refresh path.
+
+### Opening the working directory
+
+Ctrl+P in the thread composer or conversation opens its current directory in
+Finder on macOS, Explorer on Windows, or the default file manager through
+`xdg-open` on Linux. We resolve the thread's worktree on each press, falling back
+to its project directory and then the pane directory. The file manager runs on
+the host running Axel; a remote host does not open a directory on another client.

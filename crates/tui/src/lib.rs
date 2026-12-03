@@ -157,6 +157,8 @@ pub struct Deps<'a> {
     pub start_swarm: Option<&'a StartSwarmFn<'a>>,
     /// Open a floating terminal in the thread's workspace (Ctrl+T).
     pub open_terminal: Option<&'a OpenThreadFn<'a>>,
+    /// Open the thread's current worktree or project in the system file manager.
+    pub open_directory: Option<&'a OpenThreadFn<'a>>,
 }
 
 /// Run the TUI until the user launches a thread, focuses one, or quits.
