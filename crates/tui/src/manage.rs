@@ -665,7 +665,7 @@ fn render_history(rows: &mut Rows, v: &ManageView, width: usize) {
     };
     let remaining = usize::from(rows.area.height.saturating_sub(rows.y - rows.area.y));
     let height = remaining.saturating_sub(controls + 2).min(13);
-    if width < 30 || height < 7 { return; }
+    if width < 30 || height < 5 { return; }
     for line in crate::view::token_graph::lines(&v.data.input_history, &v.data.output_history, width, height) {
         rows.push(line);
     }
@@ -1058,7 +1058,7 @@ mod tests {
 
     #[test]
     fn history_uses_spare_height_without_hiding_controls() {
-        for height in [17, 34] {
+        for height in [17, 24, 34] {
             let mut d = data();
             d.input_history = (0..60).map(|i| if i % 7 == 0 { 1000 } else { 200 }).collect();
             d.output_history = (0..60).map(|i| if i % 11 == 0 { 80 } else { 10 }).collect();
@@ -1067,8 +1067,8 @@ mod tests {
             terminal.draw(|frame| render(frame, &v)).unwrap();
             let buffer = terminal.backend().buffer();
             let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
-            assert_eq!(text.contains("↑ input"), height == 34);
-            assert_eq!(text.contains("↓ output"), height == 34);
+            assert_eq!(text.contains("↑ input"), height >= 24);
+            assert_eq!(text.contains("↓ output"), height >= 24);
             assert!(text.contains("Hard reset"), "{text}");
             assert!(text.contains("Esc close"), "{text}");
         }
