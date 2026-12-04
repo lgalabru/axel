@@ -271,11 +271,13 @@ pub(super) fn load(store: &axel_store::Store, thread_id: &str, note: Option<Stri
     let mut agent_names: Vec<String> = Vec::new();
     let (mut tokens, mut cost, mut tool_calls, mut files) = (0i64, 0f64, 0i64, 0i64);
     let mut spark = vec![0i64; SPARK_MINUTES];
+    let mut input_history = vec![0i64; SPARK_MINUTES];
+    let mut output_history = vec![0i64; SPARK_MINUTES];
     for s in &sessions {
         let agent = known.agents.get(&s.agent_pubkey);
         let (mut row, files_changed) = session_row(store, &known, &turns, s)?;
         row.spark = vec![0; SPARK_MINUTES];
-        add_to_spark(store, &s.id, now, &mut row.spark)?;
+        add_to_spark(store, &s.id, now, &mut row.spark, &mut input_history, &mut output_history)?;
         assert_eq!(row.spark.len(), spark.len(), "session and total cover the same hour");
         for (total, sample) in spark.iter_mut().zip(&row.spark) {
             *total = total.saturating_add(*sample);
@@ -303,6 +305,8 @@ pub(super) fn load(store: &axel_store::Store, thread_id: &str, note: Option<Stri
         projects: summary.projects.iter().map(|p| p.path_hint.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.path_hint.display().to_string())).collect(),
         sessions: rows,
         spark,
+        input_history,
+        output_history,
         tokens,
         cost_usd: cost,
         turns: count(turns.len()),
@@ -374,12 +378,16 @@ fn count(n: usize) -> i64 {
 }
 
 /// Add the session's tokens of the last hour to `spark`, a bar a minute.
-fn add_to_spark(store: &axel_store::Store, session_id: &str, now: i64, spark: &mut [i64]) -> Result<()> {
+fn add_to_spark(store: &axel_store::Store, session_id: &str, now: i64, spark: &mut [i64], input: &mut [i64], output: &mut [i64]) -> Result<()> {
     assert_eq!(spark.len(), SPARK_MINUTES);
+    assert_eq!(input.len(), spark.len());
+    assert_eq!(output.len(), spark.len());
     let since = now - 60 * i64::try_from(SPARK_MINUTES).expect("a small constant");
     for sample in store.usage_samples(Some(session_id), since)? {
         let minute = usize::try_from((sample.at - since) / 60).unwrap_or(0).min(SPARK_MINUTES - 1);
         spark[minute] = spark[minute].saturating_add(sample.input_tokens.saturating_add(sample.output_tokens));
+        input[minute] = input[minute].saturating_add(sample.input_tokens);
+        output[minute] = output[minute].saturating_add(sample.output_tokens);
     }
     Ok(())
 }
@@ -434,7 +442,7 @@ mod tests {
                 project_repo_key: None, harness: Harness::Claude, runtime_mode: RuntimeMode::default(),
                 resumed_from: None, runtime: SessionRuntime::Managed,
             }).unwrap();
-            store.add_usage(&agent, &session.id, &axel_store::UsageDelta { input_tokens: tokens, ..Default::default() }, None).unwrap();
+            store.add_usage(&agent, &session.id, &axel_store::UsageDelta { input_tokens: tokens, output_tokens: 3, ..Default::default() }, None).unwrap();
         }
         let data = load(&store, &thread.id, None).unwrap();
         let mut sums: Vec<i64> = data.sessions.iter().map(|s| {
@@ -442,8 +450,11 @@ mod tests {
             s.spark.iter().sum()
         }).collect();
         sums.sort();
-        assert_eq!(sums, [17, 43]);
-        assert_eq!(data.spark.iter().sum::<i64>(), 60);
+        assert_eq!(sums, [20, 46]);
+        assert_eq!(data.spark.iter().sum::<i64>(), 66);
+        assert_eq!(data.input_history.iter().sum::<i64>(), 60);
+        assert_eq!(data.output_history.iter().sum::<i64>(), 6);
+        for i in 0..SPARK_MINUTES { assert_eq!(data.spark[i], data.input_history[i].saturating_add(data.output_history[i])); }
     }
 
     #[test]

@@ -36,6 +36,9 @@ pub struct ManageData {
     pub sessions: Vec<SessionRow>,
     /// Tokens per minute over the last hour, oldest first, every session together.
     pub spark: Vec<i64>,
+    /// One-minute input and output buckets, oldest first, at most 60 each.
+    pub input_history: Vec<i64>,
+    pub output_history: Vec<i64>,
     pub tokens: i64,
     pub cost_usd: f64,
     pub turns: i64,
@@ -154,6 +157,8 @@ impl Default for ManageData {
             projects: Vec::new(),
             sessions: Vec::new(),
             spark: Vec::new(),
+            input_history: Vec::new(),
+            output_history: Vec::new(),
             tokens: 0,
             cost_usd: 0.0,
             turns: 0,
@@ -636,6 +641,7 @@ pub fn render(frame: &mut Frame, v: &ManageView) {
     } else {
         render_sessions(&mut rows, d, width);
         render_totals(&mut rows, d, width);
+        render_history(&mut rows, v, width);
         rows.push(Line::from(Span::styled("─".repeat(width), theme::dim())));
         render_step(&mut rows, v, width);
     }
@@ -647,6 +653,22 @@ pub fn render(frame: &mut Frame, v: &ManageView) {
     }
     let footer_y = area.y + area.height.saturating_sub(1);
     rows.put(footer_y, footer);
+}
+
+/// Use spare height for history; keep every control and the footer visible.
+fn render_history(rows: &mut Rows, v: &ManageView, width: usize) {
+    let controls = match &v.step {
+        Step::PickAgent { .. } => v.data.agents.len() + 1,
+        Step::PickHost { .. } => v.data.hosts.len() + 1,
+        Step::AgentActions { agent, .. } => v.agent_actions(agent).len() + 1,
+        _ => v.actions().len(),
+    };
+    let remaining = usize::from(rows.area.height.saturating_sub(rows.y - rows.area.y));
+    let height = remaining.saturating_sub(controls + 2).min(13);
+    if width < 30 || height < 5 { return; }
+    for line in crate::view::token_graph::lines(&v.data.input_history, &v.data.output_history, width, height) {
+        rows.push(line);
+    }
 }
 
 /// Lines written down the pane, one row each; past its bottom they are dropped.
@@ -1020,6 +1042,8 @@ mod tests {
                 SessionRow { agent: "fable".into(), runs: "claude/fable".into(), state: SessionStatus::Ended, live: false, turns: 4, tool_calls: 37, tokens: 3_100_000, cost_usd: 4.2, duration_secs: 41 * 60, ..Default::default() },
             ],
             spark: vec![0; 60],
+            input_history: vec![0; 60],
+            output_history: vec![0; 60],
             tokens: 37_400_000,
             cost_usd: 62.06,
             turns: 16,
@@ -1029,6 +1053,24 @@ mod tests {
             hosts: vec!["mini".into()],
             note: None,
             declutter: None,
+        }
+    }
+
+    #[test]
+    fn history_uses_spare_height_without_hiding_controls() {
+        for height in [17, 24, 34] {
+            let mut d = data();
+            d.input_history = (0..60).map(|i| if i % 7 == 0 { 1000 } else { 200 }).collect();
+            d.output_history = (0..60).map(|i| if i % 11 == 0 { 80 } else { 10 }).collect();
+            let v = ManageView::new(d);
+            let mut terminal = Terminal::new(TestBackend::new(90, height)).unwrap();
+            terminal.draw(|frame| render(frame, &v)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            assert_eq!(text.contains("↑ input"), height >= 24);
+            assert_eq!(text.contains("↓ output"), height >= 24);
+            assert!(text.contains("Hard reset"), "{text}");
+            assert!(text.contains("Esc close"), "{text}");
         }
     }
 

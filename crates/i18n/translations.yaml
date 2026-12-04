@@ -2003,3 +2003,15 @@
   zh-Hans: "停止文件管理器启动器"
 "The file manager launcher timed out.":
   zh-Hans: "文件管理器启动器超时。"
+
+"↑ input · peak {peak} tokens/min":
+  zh-Hans: "↑ 输入 · 峰值 {peak} tokens/分钟"
+"↓ output · peak {peak} tokens/min":
+  zh-Hans: "↓ 输出 · 峰值 {peak} tokens/分钟"
+"1h ago":
+  zh-Hans: "1 小时前"
+"no usage · now":
+  zh-Hans: "无用量 · 现在"
+
+"now":
+  zh-Hans: "现在"

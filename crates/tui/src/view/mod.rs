@@ -1,6 +1,7 @@
 //! Rendering. Views are pure functions of state onto a ratatui [`Frame`].
 
 pub mod chart;
+pub(crate) mod token_graph;
 pub mod dashboard_view;
 pub mod inbox_view;
 pub mod launcher_view;

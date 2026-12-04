@@ -1322,3 +1322,17 @@ Finder on macOS, Explorer on Windows, or the default file manager through
 `xdg-open` on Linux. We resolve the thread's worktree on each press, falling back
 to its project directory and then the pane directory. The file manager runs on
 the host running Axel; a remote host does not open a directory on another client.
+
+### Thread token history
+
+The Ctrl+D controls panel uses spare height for a filled braille graph of the
+last hour. Input tokens rise above the baseline; output tokens descend below
+it. Each half labels its own peak in tokens per minute. These are recorded
+usage buckets, not a live generation-speed estimate. New samples enter on the
+right. Quiet minutes remain blank. Narrow plots preserve interval peaks; wide
+plots repeat measured buckets without interpolation. The axes remain one hour.
+
+The controls pane opens taller to fit the graph. Small panes keep the compact
+activity strip and reserve space for controls and confirmation prompts. Each
+refresh uses the same stored samples as the existing usage display, with no
+new polling or model requests. Rendering is capped at 240 columns and 13 rows.

@@ -1118,3 +1118,10 @@ other key cancels it. Successful actions unmark their ID; failures stay selected
 resolves the thread directory on each invocation, preferring an existing worktree
 over the project directory, then falling back to the pane's working directory.
 The native file manager runs on the machine hosting Axel.
+
+### Thread token history graph
+
+`ManageData.input_history` and `output_history` contain 60 one-minute token
+buckets, oldest first. They use the same samples and time window as `spark`;
+`spark[i]` is their saturating sum. The renderer shows input above and output
+below the baseline, with separately labeled peak scales in tokens/minute.
