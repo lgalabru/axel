@@ -1215,7 +1215,7 @@ fn open_question_pane(rex: &axel_rex::Rex, thread_id: &str, item_id: &str) {
 }
 
 /// The thread controls, floating over the thread (Ctrl+D in the composer).
-const CONTROLS_BOUNDS: [f64; 4] = [0.22, 0.14, 0.56, 0.52];
+const CONTROLS_BOUNDS: [f64; 4] = [0.12, 0.08, 0.76, 0.84];
 const CONTROLS_LABEL: &str = "thread";
 
 pub(super) fn open_controls(rex: &axel_rex::Rex, thread_id: &str) {

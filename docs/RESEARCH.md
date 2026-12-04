@@ -422,3 +422,16 @@ and replies to the caller. `crates/axel/src/cmd/rex_link.rs` currently offers
 `axel.describe`, `axel.stop`, `axel.controls`, `axel.agent_log`, and `axel.focus`.
 The inspected API does not establish that these actions can be attached as
 buttons to an Activity row. Existing Rex prompts handle approval and questions.
+
+## btop terminal graphs (2026-12-04)
+
+Studied `aristocratos/btop` at `dff655f59e11bd0a571df43ca9128a96466c35bf`,
+particularly `src/btop_draw.cpp`, `Draw::Graph::_create` and
+`Symbols::graph_symbols`. btop packs two sample columns into one braille cell,
+uses four dot levels per row, and reverses the vertical orientation for its
+lower graph. Multi-row graphs use a color ramp by distance from the baseline.
+
+We use those rendering principles in an independent Ratatui implementation.
+We keep Axel's existing minute buckets and refresh cycle. Input and output
+have separately labeled peak scales because their volumes differ substantially.
+We do not copy btop's C++ implementation or add a dependency on it.
