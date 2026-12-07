@@ -555,7 +555,7 @@ its start.
 // Adapter resolution (overridable by env AXEL_ACP_<HARNESS>=<command line>)
 pub fn adapter_command(harness: &axel_store::Harness) -> Vec<String>;  // claude → [axel, "claude-acp"], codex → [axel, "codex-acp"], custom "goose" → ["goose","acp"], Custom(cmd) → split(cmd)
 
-pub struct HostConfig { pub session_id: String, pub thread_id: String, pub agent_pubkey: String, pub cwd: PathBuf, pub harness: Harness, pub runtime_mode: RuntimeMode, pub disallowed_tools: Vec<String>, pub log_path: PathBuf, pub socket_path: PathBuf, pub env: Vec<(String,String)>, pub initial_prompt: Option<String>, pub resume_native_id: Option<String>, pub effort: Option<axel_store::Effort>, pub on_turn: Option<TurnHook> /* told each turn number as it starts */, pub notices: Vec<String> /* Error items pushed on the thread once the host is up */ }
+pub struct HostConfig { pub session_id: String, pub thread_id: String, pub agent_pubkey: String, pub cwd: PathBuf, pub harness: Harness, pub runtime_mode: RuntimeMode, pub disallowed_tools: Vec<String>, pub log_path: PathBuf, pub socket_path: PathBuf, pub env: Vec<(String,String)>, pub initial_prompt: Option<String>, pub resume_native_id: Option<String>, pub effort: Option<axel_store::Effort>, pub on_turn: Option<TurnHook> /* told each turn number as it starts */, pub notices: Vec<String> /* Error items pushed on the thread once the host is up */, pub adapter_args: Vec<String> /* appended to the adapter command */, pub reads_plan_limits: bool /* false on a provider other than the harness's own */ }
 pub struct TurnHook(pub std::sync::Arc<dyn Fn(u32) + Send + Sync>);
 pub async fn run_host(cfg: HostConfig, store: axel_store::Store, signer: axel_identity::Keypair, out: impl std::io::Write + Send) -> anyhow::Result<()>;
 //   - spawns adapter, initialize (clientCapabilities fs read/write = true, terminal = false), session/new {cwd, mcpServers: []} (or session/load when resume_native_id and agent supports loadSession)
@@ -1120,12 +1120,12 @@ resolves the thread directory on each invocation, preferring an existing worktre
 over the project directory, then falling back to the pane's working directory.
 The native file manager runs on the machine hosting Axel.
 
-## Token inspector (ADR 0011)
+## Token inspector (ADR 0017)
 
 ### axel-store additions (local-only table `model_requests`, migration v11)
 
 ```rust
-pub enum ModelProvider { Anthropic, OpenAi, ChatGpt }                 // as_str/parse: "anthropic" | "openai" | "chatgpt"
+pub enum ModelProvider { Anthropic, OpenAi, ChatGpt, Nous }           // as_str/parse: "anthropic" | "openai" | "chatgpt" | "nous"
 pub enum RequestOutcome { InFlight, Completed, HttpError, Failed, Cancelled }
 pub enum ContextKind { System, ToolDefinition, UserText, AssistantText, ToolCall, ToolResult, Image, Reasoning, Other }
 pub struct ContextPart { pub kind: ContextKind, pub label: String /* tool name for tool parts */, pub bytes: u64, pub count: u32 }
@@ -1154,24 +1154,42 @@ impl Store {
 
 ```rust
 pub enum OpenAiUpstream { ApiKey /* https://api.openai.com/v1 */, ChatGpt /* https://chatgpt.com/backend-api/codex */ }
-pub struct ProxyConfig {
-    pub session_id: String, pub thread_id: String, pub agent_pubkey: String,
-    pub anthropic_upstream: Option<url-ish String> /* None: https://api.anthropic.com; Some: the user's own ANTHROPIC_BASE_URL, https only */,
-    pub openai_upstream: OpenAiUpstream,
+pub struct NousKey;   // NousKey::new(&str) -> anyhow::Result<NousKey>: printable ASCII, ≤ 256 bytes; Debug prints <redacted>; the header value is marked sensitive
+pub enum Provider {   // ADR 0018
+    Native { anthropic_upstream: Option<String> /* None: https://api.anthropic.com; Some: the user's own ANTHROPIC_BASE_URL, https only */, openai_upstream: OpenAiUpstream },
+    Nous { key: NousKey, gemini_fallback_model: Option<String> /* one retry when Nous refuses a Gemini model by policy */ },
 }
+pub struct ProxyConfig { pub session_id: String, pub thread_id: String, pub agent_pubkey: String, pub provider: Provider }
 pub trait RequestSink: Send + Sync + 'static { fn record(&self, request: &axel_store::ModelRequest); }   // called at start and at end of each request; must not block for long
 pub struct Proxy;   // dropping it (or shutdown) stops the listener
 impl Proxy {
     pub async fn start(config: ProxyConfig, sink: std::sync::Arc<dyn RequestSink>) -> anyhow::Result<Proxy>;
     pub fn anthropic_base_url(&self) -> String;   // http://127.0.0.1:<port>/<secret>/anthropic   → ANTHROPIC_BASE_URL
     pub fn openai_base_url(&self) -> String;      // http://127.0.0.1:<port>/<secret>/openai      → Codex custom provider base_url
+    pub fn gemini_base_url(&self) -> Option<String>;   // http://127.0.0.1:<port>/<secret>/gemini → GOOGLE_GEMINI_BASE_URL; Some only on Nous
     pub fn set_turn(&self, turn: Option<u32>);
     pub async fn shutdown(self);
 }
 ```
 `Store::thread_inspected(thread_id) -> Result<bool>`, `Store::set_thread_inspected(thread_id, on: bool)`, `Store::inspected_threads() -> Result<Vec<String>>` (≤ `INSPECTED_THREADS_MAX` = 1000; local-only table `inspected_threads`; a thread never turned on is off). `axel inspect on|off|status [--thread]` sets and reads it; `r` in the pane toggles the scoped thread.
-Session host: proxy only when the session's thread is inspected (or `AXEL_INSPECT=1`; `AXEL_INSPECT=0` forces it off); Claude gets `ANTHROPIC_BASE_URL`; the Codex adapter gets `AXEL_CODEX_BASE_URL` and adds `-c model_provider=axel -c model_providers.axel.{name,base_url,wire_api="responses",requires_openai_auth=true}` to `codex app-server`. A proxy that can't start leaves the session direct, with a notice on the thread.
+Session host: on the harness's own provider, proxy only when the session's thread is inspected (or `AXEL_INSPECT=1`; `AXEL_INSPECT=0` forces it off); Claude gets `ANTHROPIC_BASE_URL`; the Codex adapter gets `AXEL_CODEX_BASE_URL` and adds `-c model_provider=axel -c model_providers.axel.{name,base_url,wire_api="responses",requires_openai_auth=true}` to `codex app-server`. A proxy that can't start leaves the session direct, with a notice on the thread.
 The host runs the proxy on its own two-thread runtime and feeds `set_turn` through `HostConfig::on_turn`; rows go to the store through a dedicated writer thread (its own connection) behind a bounded channel that drops rows when full. A user's own `ANTHROPIC_BASE_URL` becomes the Anthropic upstream (https only); an inherited proxy URL from a parent session is dropped. Allowlist: `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models` (Anthropic), `/responses`, `/responses/compact`, `/models` (OpenAI). `axel gc` prunes rows older than 30 days.
+
+### Providers (ADR 0018)
+
+```rust
+// axel-store (local-only table `harness_providers`, migration v18)
+pub enum Provider { Native /* default */, Nous }   // as_str/parse: "native" | "nous"; fn serves(self, &Harness) -> bool: Nous serves Claude, Codex, Antigravity
+impl Store {
+    pub fn harness_provider(&self, h: &Harness) -> Result<Provider, Error>;               // no row: Native; an unknown stored value is an error, never Native
+    pub fn set_harness_provider(&self, h: &Harness, p: Provider) -> Result<(), Error>;    // Native deletes the row; a provider that doesn't serve h is refused
+}
+// axel-acp HostConfig additions
+pub adapter_args: Vec<String>,     // appended to the adapter's command line (Antigravity on Nous: --gemini-dir ~/.axel/antigravity)
+pub reads_plan_limits: bool,       // false on a provider other than the harness's own: its quota isn't theirs
+```
+`axel provider [status]` lists each harness's provider and whether the Nous key is set; `axel provider use <harness> native|nous`; `axel provider key nous [--remove]` stores the key in the keychain (`axel`/`nous`; typed without echo, or one line of stdin, ≤ 1 KiB). `AXEL_NOUS_API_KEY` is read where there is no keychain item, then removed from the host's environment before the adapter starts.
+On Nous the host always runs the proxy (rows only if the thread is inspected) and fails the session if there is no key or the proxy can't start. Forwarded requests carry only `content-type`, `accept`, `anthropic-version`, `anthropic-beta`, the owner's `Authorization` and `User-Agent: axel/<version>`; the body's `model` becomes Nous's slug (`anthropic/claude-opus-5.5`, `openai/gpt-5.5`, `google/<gemini>`), and a body without one is refused (400) before it reaches Nous. Gemini side (Nous only): `POST /<secret>/gemini/v1beta/models/<model>:generateContent|streamGenerateContent`, model `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` without `..`; translated to `POST /v1/chat/completions`, answered whole (≤ 32 MiB, ≤ 600 s; a streaming call gets one SSE event), errors as Gemini error bodies; rows record endpoint `/v1beta/models:(stream)generateContent`. Antigravity on Nous: `GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY=axel-session-proxy` (a placeholder), `agy acp --gemini-dir ~/.axel/antigravity` with `{"modelProvider":"gemini"}` merged into its `antigravity-cli/settings.json`.
 
 ### axel (bin) and axel-tui additions
 

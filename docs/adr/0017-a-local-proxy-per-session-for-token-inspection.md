@@ -1,6 +1,8 @@
-# ADR 0011: A local proxy per managed session, to inspect what reaches the model
+# ADR 0017: A local proxy per managed session, to inspect what reaches the model
 
-Status: accepted (2026-11-16).
+Status: accepted (2026-11-16). Written as 0011 on its branch; renumbered,
+as `main` had given 0011 to the schema-upgrade record meanwhile. The same
+proxy also serves model providers: ADR 0018.
 
 ## Context
 
@@ -54,8 +56,10 @@ useless to anyone but the harness it serves:
 4. **Browsers can't reach it.** Requests carrying an `Origin` header, or a
    `Host` other than `127.0.0.1:<port>` / `localhost:<port>`, are refused,
    against DNS rebinding.
-5. **TLS to the provider, verified.** rustls with the webpki roots and the
-   provider's hostname; no plaintext upstream.
+5. **TLS to the provider, verified.** rustls with aws-lc-rs and the webpki
+   roots, checking the provider's hostname; TLS 1.3 only, offering the hybrid
+   post-quantum key exchange (X25519MLKEM768) first, so traffic recorded today
+   can't be decrypted later; no plaintext upstream.
 6. **Nothing secret is stored or logged.** `Authorization`, `x-api-key`,
    `chatgpt-account-id` and cookies are forwarded, never recorded. Bodies are
    parsed in memory for the breakdown and dropped; no body, prompt text or

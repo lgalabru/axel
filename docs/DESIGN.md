@@ -484,7 +484,7 @@ No telemetry server. Harnesses already write structured transcripts:
   as an estimate.
 
 Transcripts say how much a turn cost, not why. For that, each managed session's host
-runs the token inspector's proxy (`axel-proxy`, ADR 0011): a loopback HTTP proxy the
+runs the token inspector's proxy (`axel-proxy`, ADR 0017): a loopback HTTP proxy the
 harness is pointed at, which forwards every model request unchanged to the provider and
 records one `model_requests` row per request: model, usage read from the streamed
 response, timings, sizes, and a breakdown of the context by kind (system prompt, each
@@ -493,6 +493,12 @@ only: no header, body or prompt text is stored. It is off until the owner turns 
 for a thread, `axel inspect on` in it or `r` in the pane (`off` and `status` too;
 `AXEL_INSPECT=1` or `0` for one session); a
 proxy that can't start leaves the session direct, with a notice on the thread.
+
+The same proxy lets a harness run on another provider's account (ADR 0018):
+`axel provider use antigravity nous` sends Antigravity's model calls, translated from the
+Gemini API, to Nous Portal on the owner's key; Claude Code and Codex go to Nous's
+Anthropic and Responses APIs. The key stays in the host; the harness never sees it, and
+a session that can't reach its provider this way doesn't start.
 
 ## Dashboard (the main screen)
 
