@@ -37,6 +37,8 @@ pub(crate) fn analyze(endpoint: Endpoint, body: &[u8]) -> Analysis {
     let (messages, tools) = match endpoint.side() {
         Side::Anthropic => anthropic(object, &mut parts),
         Side::OpenAi => openai(object, &mut parts),
+        // A Gemini call is broken down by nobody yet: its row has the model only.
+        Side::Gemini => return Analysis { model, breakdown: None },
     };
     let breakdown = ContextBreakdown { parts: parts.finish(), messages, tools };
     debug_assert!(breakdown.parts.len() <= CONTEXT_PARTS_MAX);

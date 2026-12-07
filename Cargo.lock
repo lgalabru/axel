@@ -205,6 +205,7 @@ dependencies = [
  "crossterm",
  "dialoguer",
  "dirs",
+ "keyring",
  "libc",
  "ratatui",
  "serde",
@@ -321,6 +322,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "axel-store",
+ "base64 0.23.1",
  "bytes",
  "getrandom 0.4.3",
  "http",

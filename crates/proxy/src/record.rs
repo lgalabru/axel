@@ -14,7 +14,7 @@ use hyper::body::Incoming;
 
 use crate::RequestSink;
 use crate::analyze::Analysis;
-use crate::observe::{Observer, Shape};
+use crate::observe::{Observer, Shape, Usage};
 use crate::route::Endpoint;
 
 /// Why a request failed, as the short fixed text the row keeps: never a
@@ -107,6 +107,28 @@ impl Recording {
         self.finish(RequestOutcome::Failed, Some(failure.as_str().to_string()));
     }
 
+    /// A call the proxy answered whole (a translated one): what the provider
+    /// said, then the final row.
+    pub(crate) fn complete(mut self, status: StatusCode, usage: Usage, response_bytes: u64) {
+        self.answered(status);
+        self.first_byte();
+        let error = usage.error_type.as_deref().map(|t| format!(" ({t})")).unwrap_or_default();
+        let r = &mut self.request;
+        r.model = usage.model.or(r.model.take());
+        r.input_tokens = usage.input_tokens;
+        r.output_tokens = usage.output_tokens;
+        r.cache_read_tokens = usage.cache_read_tokens;
+        r.cache_write_tokens = usage.cache_write_tokens;
+        r.reasoning_tokens = usage.reasoning_tokens;
+        r.stop_reason = usage.stop_reason;
+        r.response_bytes = response_bytes;
+        r.streamed = false;
+        match status.is_success() {
+            true => self.finish(RequestOutcome::Completed, None),
+            false => self.finish(RequestOutcome::HttpError, Some(format!("the provider answered {}{error}", status.as_u16()))),
+        }
+    }
+
     fn first_byte(&mut self) {
         if self.request.first_byte_ms.is_none() {
             self.request.first_byte_ms = Some(self.elapsed_ms());
@@ -161,6 +183,8 @@ fn now_ms() -> i64 {
 pub(crate) enum ProxyBody {
     Empty,
     Observed(Box<ObservedBody>),
+    /// A body the proxy made whole (a translated answer), sent in one frame.
+    Whole(Option<Bytes>),
 }
 
 pub(crate) struct ObservedBody {
@@ -221,6 +245,7 @@ impl Body for ProxyBody {
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
         let body = match self.get_mut() {
             ProxyBody::Empty => return Poll::Ready(None),
+            ProxyBody::Whole(bytes) => return Poll::Ready(bytes.take().map(|b| Ok(Frame::data(b)))),
             ProxyBody::Observed(body) => body,
         };
         let frame = match Pin::new(&mut body.inner).poll_frame(cx) {
@@ -255,6 +280,7 @@ impl Body for ProxyBody {
     fn is_end_stream(&self) -> bool {
         match self {
             ProxyBody::Empty => true,
+            ProxyBody::Whole(bytes) => bytes.is_none(),
             ProxyBody::Observed(body) => body.inner.is_end_stream(),
         }
     }
@@ -262,6 +288,7 @@ impl Body for ProxyBody {
     fn size_hint(&self) -> SizeHint {
         match self {
             ProxyBody::Empty => SizeHint::with_exact(0),
+            ProxyBody::Whole(bytes) => SizeHint::with_exact(bytes.as_ref().map_or(0, |b| b.len() as u64)),
             ProxyBody::Observed(body) => body.inner.size_hint(),
         }
     }

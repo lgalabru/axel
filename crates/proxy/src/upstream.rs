@@ -1,5 +1,5 @@
 //! Where requests go: upstreams fixed when the session starts, reached over
-//! verified TLS only (ADR 0011, security points 3 and 5).
+//! verified TLS only (ADR 0017, security points 3 and 5).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,6 +14,7 @@ use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 
+use crate::nous::{NOUS_API_URL, NousKey};
 use crate::route::{Endpoint, Side};
 
 /// Which OpenAI backend Codex's login talks to.
@@ -41,7 +42,42 @@ impl OpenAiUpstream {
     }
 }
 
+/// Who serves and bills a session's model calls, fixed when it starts.
+#[derive(Clone, Debug)]
+pub enum Provider {
+    /// The harness's own provider and login, passed through unchanged.
+    Native {
+        /// `None`: `https://api.anthropic.com`.  `Some`: the user's own
+        /// `ANTHROPIC_BASE_URL`, which must be `https`.
+        anthropic_upstream: Option<String>,
+        openai_upstream: OpenAiUpstream,
+    },
+    /// Nous Portal, on the owner's key: Claude's and Codex's calls go to
+    /// Nous's Anthropic and Responses APIs, Antigravity's Gemini calls are
+    /// translated to its chat completions.
+    Nous {
+        key: NousKey,
+        /// What a Gemini call is retried with, once, when the owner's Nous
+        /// organization refuses its model by policy (`agy` picks helper
+        /// models itself).
+        gemini_fallback_model: Option<String>,
+    },
+}
+
+/// Whose credential a request carries upstream.
+#[derive(Clone, Debug)]
+pub(crate) enum Credential {
+    /// The harness's own, as it sent it.
+    PassThrough,
+    /// The owner's Nous key, set by the proxy; the harness's are dropped.
+    Nous(NousKey),
+}
+
 const ANTHROPIC_URL: &str = "https://api.anthropic.com";
+/// Nous's OpenAI-compatible root, below [`NOUS_API_URL`].
+const NOUS_OPENAI_PATH: &str = "/v1";
+/// Where a translated Gemini call goes, below Nous's OpenAI root.
+pub(crate) const CHAT_COMPLETIONS_PATH: &str = "/chat/completions";
 /// Longest upstream URL accepted: far past any real base URL.
 const UPSTREAM_URL_BYTES_MAX: usize = 2048;
 /// A provider that doesn't accept a connection in this long is down.
@@ -90,9 +126,16 @@ impl Upstream {
 
     /// The URL for `endpoint` with the harness's own query.
     pub(crate) fn uri(&self, endpoint: Endpoint, query: Option<&str>) -> Uri {
+        assert_ne!(endpoint.side(), Side::Gemini, "a Gemini call is translated, never forwarded as it is");
+        self.uri_for(endpoint.path(), query)
+    }
+
+    /// The URL for `path` below this base, with `query`.
+    pub(crate) fn uri_for(&self, path: &str, query: Option<&str>) -> Uri {
+        assert!(path.starts_with('/'), "a path below the base starts with /");
         let path = match query {
-            Some(q) => format!("{}{}?{q}", self.base_path, endpoint.path()),
-            None => format!("{}{}", self.base_path, endpoint.path()),
+            Some(q) => format!("{}{path}?{q}", self.base_path),
+            None => format!("{}{path}", self.base_path),
         };
         let path_and_query: PathAndQuery = path.parse().expect("a base path and an allowlisted path make a path");
         Uri::builder()
@@ -109,27 +152,57 @@ impl Upstream {
     }
 }
 
-/// Both upstreams of a session, chosen once.
+/// A session's upstreams and credential, chosen once.
 #[derive(Clone, Debug)]
 pub(crate) struct Upstreams {
     pub(crate) anthropic: Upstream,
+    pub(crate) anthropic_provider: ModelProvider,
     pub(crate) openai: Upstream,
     pub(crate) openai_provider: ModelProvider,
+    /// Where translated Gemini calls go; `None` serves no Gemini side.
+    pub(crate) chat: Option<Upstream>,
+    pub(crate) credential: Credential,
+    pub(crate) gemini_fallback_model: Option<String>,
 }
 
 impl Upstreams {
-    pub(crate) fn new(anthropic: Option<&str>, openai: OpenAiUpstream) -> anyhow::Result<Upstreams> {
-        Ok(Upstreams {
-            anthropic: Upstream::https(anthropic.unwrap_or(ANTHROPIC_URL))?,
-            openai: Upstream::https(openai.url())?,
-            openai_provider: openai.provider(),
-        })
+    pub(crate) fn new(provider: Provider) -> anyhow::Result<Upstreams> {
+        match provider {
+            Provider::Native { anthropic_upstream, openai_upstream } => Ok(Upstreams {
+                anthropic: Upstream::https(anthropic_upstream.as_deref().unwrap_or(ANTHROPIC_URL))?,
+                anthropic_provider: ModelProvider::Anthropic,
+                openai: Upstream::https(openai_upstream.url())?,
+                openai_provider: openai_upstream.provider(),
+                chat: None,
+                credential: Credential::PassThrough,
+                gemini_fallback_model: None,
+            }),
+            Provider::Nous { key, gemini_fallback_model } => {
+                let openai = Upstream::https(&format!("{NOUS_API_URL}{NOUS_OPENAI_PATH}"))?;
+                Ok(Upstreams {
+                    anthropic: Upstream::https(NOUS_API_URL)?,
+                    anthropic_provider: ModelProvider::Nous,
+                    chat: Some(openai.clone()),
+                    openai,
+                    openai_provider: ModelProvider::Nous,
+                    credential: Credential::Nous(key),
+                    gemini_fallback_model,
+                })
+            }
+        }
     }
 
+    /// Whether the Gemini side is served: only with a provider to translate for.
+    pub(crate) fn serves_gemini(&self) -> bool {
+        self.chat.is_some()
+    }
+
+    /// The upstream and recorded provider of a forwarded (not translated) side.
     pub(crate) fn for_side(&self, side: Side) -> (&Upstream, ModelProvider) {
         match side {
-            Side::Anthropic => (&self.anthropic, ModelProvider::Anthropic),
+            Side::Anthropic => (&self.anthropic, self.anthropic_provider),
             Side::OpenAi => (&self.openai, self.openai_provider),
+            Side::Gemini => unreachable!("Gemini calls are translated, see `chat`"),
         }
     }
 }
@@ -182,11 +255,26 @@ mod tests {
         for bad in ["http://api.anthropic.com", "ftp://x", "api.anthropic.com", "https://user:pw@api.anthropic.com", "https://x/?q=1", ""] {
             assert!(Upstream::https(bad).is_err(), "{bad}");
         }
-        assert!(Upstreams::new(Some("http://127.0.0.1:8080"), OpenAiUpstream::ApiKey).is_err());
+        let native = |anthropic: &str| Provider::Native { anthropic_upstream: Some(anthropic.into()), openai_upstream: OpenAiUpstream::ApiKey };
+        assert!(Upstreams::new(native("http://127.0.0.1:8080")).is_err());
         let u = Upstream::https("https://gateway.example/anthropic/").unwrap();
         assert_eq!(u.uri(Endpoint::AnthropicMessages, Some("beta=true")).to_string(), "https://gateway.example/anthropic/v1/messages?beta=true");
-        let chatgpt = Upstreams::new(None, OpenAiUpstream::ChatGpt).unwrap();
+        let chatgpt = Upstreams::new(Provider::Native { anthropic_upstream: None, openai_upstream: OpenAiUpstream::ChatGpt }).unwrap();
         assert_eq!(chatgpt.openai.uri(Endpoint::OpenAiResponses, None).to_string(), "https://chatgpt.com/backend-api/codex/responses");
         assert_eq!(chatgpt.anthropic.host(), "api.anthropic.com");
+        assert!(!chatgpt.serves_gemini());
+    }
+
+    #[test]
+    fn nous_serves_every_side_from_its_own_api() {
+        let key = NousKey::new("sk-nous-test").unwrap();
+        let nous = Upstreams::new(Provider::Nous { key, gemini_fallback_model: None }).unwrap();
+        assert_eq!(nous.anthropic.uri(Endpoint::AnthropicMessages, None).to_string(), "https://inference-api.nousresearch.com/v1/messages");
+        assert_eq!(nous.openai.uri(Endpoint::OpenAiResponses, None).to_string(), "https://inference-api.nousresearch.com/v1/responses");
+        let chat = nous.chat.as_ref().unwrap().uri_for(CHAT_COMPLETIONS_PATH, None);
+        assert_eq!(chat.to_string(), "https://inference-api.nousresearch.com/v1/chat/completions");
+        assert_eq!(nous.for_side(Side::Anthropic).1, ModelProvider::Nous);
+        assert!(matches!(nous.credential, Credential::Nous(_)));
+        assert!(nous.serves_gemini());
     }
 }

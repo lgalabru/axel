@@ -236,6 +236,7 @@ impl Observer {
         match self.side {
             Side::Anthropic => self.apply_anthropic_message(json),
             Side::OpenAi => self.apply_openai_response(json),
+            Side::Gemini => unreachable!("a Gemini call is answered whole by the proxy, never observed as it streams"),
         }
     }
 

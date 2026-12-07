@@ -23,7 +23,8 @@ use crate::analyze::{self, Analysis};
 use crate::observe::{Observer, Shape};
 use crate::record::{Failure, ObservedBody, Owner, ProxyBody, Recording};
 use crate::route::{self, Endpoint, Refusal, Secret};
-use crate::upstream::{Client, Upstream, Upstreams};
+use crate::upstream::{Client, Credential, Upstream, Upstreams};
+use crate::{gemini_call, nous};
 
 /// Most connections served at once; one more is closed as it arrives.  A
 /// harness keeps a handful open (Claude Code's subagents run in parallel).
@@ -60,7 +61,7 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    fn owner(&self) -> Owner {
+    pub(crate) fn owner(&self) -> Owner {
         let turn = self.turn.load(Ordering::Relaxed);
         Owner {
             session_id: self.session_id.clone(),
@@ -132,20 +133,32 @@ async fn serve_connection(stream: TcpStream, shared: Arc<Shared>, mut shutdown: 
 
 async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Result<Response<ProxyBody>, Infallible> {
     let started = Instant::now();
-    let endpoint = match route::check(request.method(), request.uri(), request.headers(), &shared.secret, shared.port) {
-        Ok(endpoint) => endpoint,
+    let serves_gemini = shared.upstreams.serves_gemini();
+    let accepted = match route::check(request.method(), request.uri(), request.headers(), &shared.secret, shared.port, serves_gemini) {
+        Ok(accepted) => accepted,
         Err(refusal) => return Ok(bare(refusal.status())),
     };
+    let endpoint = accepted.endpoint;
     let (parts, body) = request.into_parts();
     let body = match read_body(&parts.headers, body).await {
         Ok(body) => body,
         Err(refusal) => return Ok(bare(refusal.status())),
     };
+    if let Some(model) = &accepted.gemini_model {
+        return Ok(gemini_call::serve(&shared, endpoint, model, &body, started).await);
+    }
+    let outgoing_body = match &shared.upstreams.credential {
+        Credential::PassThrough => body.clone(),
+        Credential::Nous(_) => match body_for_nous(endpoint, &parts.headers, &body) {
+            Ok(renamed) => renamed,
+            Err(refusal) => return Ok(bare(refusal.status())),
+        },
+    };
     let analysis = analyze_off_thread(endpoint, &parts.headers, &body).await;
     let (upstream, provider) = shared.upstreams.for_side(endpoint.side());
     let request_bytes = body.len() as u64;
     let recording = Recording::start(shared.sink.clone(), shared.owner(), provider, endpoint, analysis, request_bytes, started);
-    let outgoing = upstream_request(parts, upstream, endpoint, body);
+    let outgoing = upstream_request(parts, upstream, &shared.upstreams.credential, endpoint, outgoing_body);
     match shared.client.request(outgoing).await {
         Ok(response) => Ok(respond(response, endpoint, recording)),
         Err(e) => {
@@ -153,6 +166,19 @@ async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Result<Respo
             Ok(bare(StatusCode::BAD_GATEWAY))
         }
     }
+}
+
+/// The body Nous gets: the model renamed to its slug.  A body the proxy
+/// can't read (compressed, not JSON, no model) is refused here, before Nous
+/// would bill for it.
+fn body_for_nous(endpoint: Endpoint, headers: &HeaderMap, body: &Bytes) -> Result<Bytes, Refusal> {
+    if !endpoint.has_context() {
+        return Ok(body.clone());
+    }
+    if is_encoded(headers) {
+        return Err(Refusal::BadBody);
+    }
+    nous::body_for_nous(endpoint.side(), body).map(Bytes::from).ok_or(Refusal::BadBody)
 }
 
 /// The whole body, up to [`REQUEST_BODY_BYTES_MAX`] and within
@@ -190,14 +216,19 @@ fn is_encoded(headers: &HeaderMap) -> bool {
     headers.get(header::CONTENT_ENCODING).is_some_and(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
 }
 
-/// The harness's request, for the provider: the same method, headers and
-/// body, with the upstream's URL and `Host`, no hop-by-hop headers, and a
-/// plain response asked for so its usage can be read.
-fn upstream_request(parts: Parts, upstream: &Upstream, endpoint: Endpoint, body: Bytes) -> Request<Full<Bytes>> {
+/// The harness's request, for the provider: the same method and body, with
+/// the upstream's URL and `Host`, no hop-by-hop headers, and a plain
+/// response asked for so its usage can be read.  On the harness's own
+/// credential every other header goes as sent; on Nous's, only an allowlist
+/// and the owner's key.
+fn upstream_request(parts: Parts, upstream: &Upstream, credential: &Credential, endpoint: Endpoint, body: Bytes) -> Request<Full<Bytes>> {
     let uri = upstream.uri(endpoint, parts.uri.query());
-    let mut headers = parts.headers;
+    let mut headers = match credential {
+        Credential::PassThrough => parts.headers,
+        Credential::Nous(key) => nous::headers_for_nous(&parts.headers, key),
+    };
     strip_hop_by_hop(&mut headers);
-    // Hyper sets the length from the body, which is complete.
+    // Hyper sets the length from the body's exact size.
     headers.remove(header::CONTENT_LENGTH);
     headers.insert(header::HOST, upstream.host());
     headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));

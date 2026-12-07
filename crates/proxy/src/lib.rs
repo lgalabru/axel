@@ -1,4 +1,4 @@
-//! axel-proxy: the per-session inspector proxy (ADR 0011).
+//! axel-proxy: the per-session inspector proxy (ADR 0017).
 //!
 //! A managed session's host starts one [`Proxy`] and points its harness at
 //! it (`ANTHROPIC_BASE_URL`, or a Codex model provider).  Every request is
@@ -14,6 +14,9 @@
 //! and bodies over 32 MiB.
 
 mod analyze;
+mod gemini;
+mod gemini_call;
+mod nous;
 mod observe;
 mod record;
 mod route;
@@ -30,7 +33,8 @@ use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 
-pub use upstream::OpenAiUpstream;
+pub use nous::NousKey;
+pub use upstream::{OpenAiUpstream, Provider};
 
 use route::Secret;
 use server::{CONNECTIONS_MAX, NO_TURN, Shared};
@@ -42,10 +46,8 @@ pub struct ProxyConfig {
     pub session_id: String,
     pub thread_id: String,
     pub agent_pubkey: String,
-    /// `None`: `https://api.anthropic.com`.  `Some`: the user's own
-    /// `ANTHROPIC_BASE_URL`, which must be `https`.
-    pub anthropic_upstream: Option<String>,
-    pub openai_upstream: OpenAiUpstream,
+    /// Who serves the session's model calls, and on whose credential.
+    pub provider: Provider,
 }
 
 /// Where request rows go.  Called when each request starts and again when it
@@ -58,6 +60,7 @@ pub trait RequestSink: Send + Sync + 'static {
 /// and ends its connections.
 pub struct Proxy {
     port: u16,
+    serves_gemini: bool,
     secret: String,
     turn: Arc<AtomicU64>,
     shutdown: Option<watch::Sender<()>>,
@@ -68,7 +71,7 @@ impl Proxy {
     /// Bind `127.0.0.1` on a port the OS picks and serve until dropped.
     /// Fails if an upstream isn't `https`, or nothing can be bound.
     pub async fn start(config: ProxyConfig, sink: Arc<dyn RequestSink>) -> anyhow::Result<Proxy> {
-        let upstreams = Upstreams::new(config.anthropic_upstream.as_deref(), config.openai_upstream)?;
+        let upstreams = Upstreams::new(config.provider.clone())?;
         Proxy::start_with(config, upstreams, Transport::HttpsOnly, sink).await
     }
 
@@ -85,6 +88,7 @@ impl Proxy {
         let secret = Secret::generate()?;
         let secret_hex = secret.as_str().to_string();
         let turn = Arc::new(AtomicU64::new(NO_TURN));
+        let serves_gemini = upstreams.serves_gemini();
         let shared = Arc::new(Shared {
             secret,
             port: address.port(),
@@ -99,7 +103,7 @@ impl Proxy {
         });
         let (shutdown, shutdown_rx) = watch::channel(());
         let accept = tokio::spawn(server::accept_loop(listener, shared, shutdown_rx));
-        Ok(Proxy { port: address.port(), secret: secret_hex, turn, shutdown: Some(shutdown), accept: Some(accept) })
+        Ok(Proxy { port: address.port(), serves_gemini, secret: secret_hex, turn, shutdown: Some(shutdown), accept: Some(accept) })
     }
 
     /// `http://127.0.0.1:<port>/<secret>/anthropic`, for `ANTHROPIC_BASE_URL`.
@@ -111,6 +115,12 @@ impl Proxy {
     /// provider's `base_url`.
     pub fn openai_base_url(&self) -> String {
         format!("http://127.0.0.1:{}/{}/openai", self.port, self.secret)
+    }
+
+    /// `http://127.0.0.1:<port>/<secret>/gemini`, for Antigravity's
+    /// `GOOGLE_GEMINI_BASE_URL`; `None` when the provider has no Gemini side.
+    pub fn gemini_base_url(&self) -> Option<String> {
+        self.serves_gemini.then(|| format!("http://127.0.0.1:{}/{}/gemini", self.port, self.secret))
     }
 
     /// The session's current turn, stamped on the requests that start from now.

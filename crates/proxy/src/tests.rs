@@ -17,8 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
-use crate::upstream::{Upstream, Upstreams};
-use crate::{OpenAiUpstream, Proxy, ProxyConfig, RequestSink};
+use crate::upstream::{Credential, Upstream, Upstreams};
+use crate::{OpenAiUpstream, Provider, Proxy, ProxyConfig, RequestSink};
 
 /// Values that must never reach the sink.
 const TOKEN: &str = "sk-ant-oat01-TOKEN-NEVER-STORED";
@@ -143,14 +143,22 @@ async fn fake_provider(base_path: &str, canned: Canned) -> Fake {
 }
 
 fn config() -> ProxyConfig {
-    ProxyConfig { session_id: "S1".into(), thread_id: "T1".into(), agent_pubkey: "PK1".into(), anthropic_upstream: None, openai_upstream: OpenAiUpstream::ChatGpt }
+    ProxyConfig { session_id: "S1".into(), thread_id: "T1".into(), agent_pubkey: "PK1".into(), provider: native(None) }
+}
+
+fn native(anthropic_upstream: Option<&str>) -> Provider {
+    Provider::Native { anthropic_upstream: anthropic_upstream.map(String::from), openai_upstream: OpenAiUpstream::ChatGpt }
 }
 
 async fn proxy_to(fake: &Fake, sink: &Arc<Sink>) -> Proxy {
     let upstreams = Upstreams {
         anthropic: Upstream::plain_for_test(&fake.url),
+        anthropic_provider: ModelProvider::Anthropic,
         openai: Upstream::plain_for_test(&fake.url),
         openai_provider: ModelProvider::ChatGpt,
+        chat: None,
+        credential: Credential::PassThrough,
+        gemini_fallback_model: None,
     };
     Proxy::start_for_test(config(), upstreams, sink.clone()).await.unwrap()
 }
@@ -485,9 +493,9 @@ async fn connections_past_the_limit_are_closed() {
 async fn a_plain_http_upstream_is_refused_at_start() {
     let sink: Arc<dyn RequestSink> = Arc::new(Sink::default());
     let mut config = config();
-    config.anthropic_upstream = Some("http://127.0.0.1:8080".into());
+    config.provider = native(Some("http://127.0.0.1:8080"));
     assert!(Proxy::start(config.clone(), sink.clone()).await.is_err());
-    config.anthropic_upstream = Some("https://gateway.example/anthropic".into());
+    config.provider = native(Some("https://gateway.example/anthropic"));
     let proxy = Proxy::start(config, sink).await.unwrap();
     let url = proxy.anthropic_base_url();
     assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/anthropic"));
@@ -503,4 +511,143 @@ async fn shutdown_stops_the_listener() {
     let port = proxy.port();
     proxy.shutdown().await;
     assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Nous: the owner's key instead of the harness's, and Gemini translated
+// ---------------------------------------------------------------------------
+
+const NOUS_KEY: &str = "sk-nous-OWNERS-KEY";
+
+/// A proxy on Nous whose every side is the fake provider.
+async fn nous_proxy_to(fake: &Fake, sink: &Arc<Sink>, fallback: Option<&str>) -> Proxy {
+    let upstreams = Upstreams {
+        anthropic: Upstream::plain_for_test(&fake.url),
+        anthropic_provider: ModelProvider::Nous,
+        openai: Upstream::plain_for_test(&fake.url),
+        openai_provider: ModelProvider::Nous,
+        chat: Some(Upstream::plain_for_test(&fake.url)),
+        credential: Credential::Nous(crate::NousKey::new(NOUS_KEY).unwrap()),
+        gemini_fallback_model: fallback.map(String::from),
+    };
+    Proxy::start_for_test(config(), upstreams, sink.clone()).await.unwrap()
+}
+
+#[tokio::test]
+async fn on_nous_the_owners_key_replaces_every_credential_and_the_model_is_renamed() {
+    let fake = fake_provider("", Canned::sse(&ANTHROPIC_EVENTS)).await;
+    let sink = Arc::new(Sink::default());
+    let proxy = nous_proxy_to(&fake, &sink, None).await;
+    let (status, _) = send(&proxy, request(&proxy, Method::POST, "anthropic/v1/messages", &anthropic_body())).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let seen = fake.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    let headers = &seen[0].headers;
+    assert_eq!(headers["authorization"], format!("Bearer {NOUS_KEY}").as_str());
+    for dropped in ["x-api-key", "chatgpt-account-id", "cookie"] {
+        assert!(!headers.contains_key(dropped), "{dropped} reached Nous");
+    }
+    let all_headers = format!("{headers:?}");
+    assert!(!all_headers.contains(TOKEN) && !all_headers.contains(ACCOUNT), "the harness's credentials stay home");
+    assert_eq!(headers["anthropic-version"], "2023-06-01");
+    let body: serde_json::Value = serde_json::from_slice(&seen[0].body).unwrap();
+    assert_eq!(body["model"], "anthropic/claude-opus-5.5");
+    assert_eq!(body["messages"][0]["content"][0]["text"], PROMPT, "the rest of the body as sent");
+
+    let rows = sink.wait_for(2).await;
+    assert_eq!(rows[1].provider, ModelProvider::Nous);
+    assert_eq!(rows[1].outcome, RequestOutcome::Completed);
+    assert_nothing_secret(&rows);
+    assert!(!serde_json::to_string(&rows).unwrap().contains(NOUS_KEY), "the owner's key never reaches a row");
+}
+
+#[tokio::test]
+async fn on_nous_a_body_without_a_model_is_refused_before_it_is_billed() {
+    let fake = fake_provider("", Canned::sse(&ANTHROPIC_EVENTS)).await;
+    let sink = Arc::new(Sink::default());
+    let proxy = nous_proxy_to(&fake, &sink, None).await;
+    for body in [r#"{"messages":[]}"#, "not json", r#"{"model":"gpt-5.5"}"#] {
+        let (status, _) = send(&proxy, request(&proxy, Method::POST, "anthropic/v1/messages", body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert!(fake.seen.lock().unwrap().is_empty(), "nothing reached Nous");
+}
+
+#[tokio::test]
+async fn off_nous_there_is_no_gemini_side() {
+    let fake = fake_provider("", Canned::sse(&ANTHROPIC_EVENTS)).await;
+    let sink = Arc::new(Sink::default());
+    let proxy = proxy_to(&fake, &sink).await;
+    assert_eq!(proxy.gemini_base_url(), None);
+    let (status, _) = send(&proxy, request(&proxy, Method::POST, "gemini/v1beta/models/gemini-4-carbon:generateContent", "{}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(fake.seen.lock().unwrap().is_empty());
+}
+
+fn chat_answer(status: StatusCode, body: serde_json::Value) -> Canned {
+    Canned { status, content_type: "application/json", chunks: vec![Bytes::from(body.to_string())], gate: None }
+}
+
+fn gemini_call() -> String {
+    serde_json::json!({
+        "systemInstruction": {"parts": [{"text": "You are agy."}]},
+        "contents": [{"role": "user", "parts": [{"text": PROMPT}]}],
+        "tools": [{"functionDeclarations": [{"name": "read_file", "parametersJsonSchema": {"type": "object"}}]}],
+        "generationConfig": {"maxOutputTokens": 1000, "thinkingConfig": {"thinkingLevel": "HIGH"}},
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn a_gemini_call_is_translated_to_chat_completions_and_back() {
+    let answer = serde_json::json!({
+        "model": "google/gemini-4-carbon",
+        "choices": [{"finish_reason": "tool_calls", "message": {"content": null, "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": "{\"Path\":\"a\"}"}}]}}],
+        "usage": {"prompt_tokens": 50, "completion_tokens": 9, "prompt_tokens_details": {"cached_tokens": 20}},
+    });
+    let fake = fake_provider("", chat_answer(StatusCode::OK, answer)).await;
+    let sink = Arc::new(Sink::default());
+    let proxy = nous_proxy_to(&fake, &sink, None).await;
+    assert!(proxy.gemini_base_url().unwrap().ends_with("/gemini"));
+    let mut call = request(&proxy, Method::POST, "gemini/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse", &gemini_call());
+    call.headers_mut().insert("x-goog-api-key", TOKEN.parse().unwrap());
+    let (status, body) = send(&proxy, call).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let text = std::str::from_utf8(&body).unwrap();
+    let event: serde_json::Value = serde_json::from_str(text.strip_prefix("data: ").unwrap().trim()).unwrap();
+    assert_eq!(event["candidates"][0]["content"]["parts"][0]["functionCall"]["name"], "read_file");
+
+    let seen = fake.seen.lock().unwrap().clone();
+    assert_eq!(seen[0].path_and_query, "/chat/completions");
+    assert_eq!(seen[0].headers["authorization"], format!("Bearer {NOUS_KEY}").as_str());
+    assert!(!format!("{:?}", seen[0].headers).contains(TOKEN), "the harness's placeholder key stays home");
+    let sent: serde_json::Value = serde_json::from_slice(&seen[0].body).unwrap();
+    assert_eq!(sent["model"], "google/gemini-4-carbon");
+    assert_eq!(sent["messages"][1]["content"], PROMPT);
+
+    let rows = sink.wait_for(2).await;
+    let row = &rows[1];
+    assert_eq!((row.provider, row.outcome), (ModelProvider::Nous, RequestOutcome::Completed));
+    assert_eq!(row.endpoint, "/v1beta/models:streamGenerateContent");
+    assert_eq!((row.input_tokens, row.cache_read_tokens, row.output_tokens), (Some(30), Some(20), Some(9)));
+    assert_nothing_secret(&rows);
+}
+
+#[tokio::test]
+async fn a_gemini_model_refused_by_policy_is_retried_once_with_the_fallback() {
+    let refused = serde_json::json!({"status": 403, "message": "not permitted", "code": "model_blocked_by_org_policy"});
+    let fake = fake_provider("", chat_answer(StatusCode::FORBIDDEN, refused)).await;
+    let sink = Arc::new(Sink::default());
+    let proxy = nous_proxy_to(&fake, &sink, Some("google/gemini-4-neon")).await;
+    let (status, body) = send(&proxy, request(&proxy, Method::POST, "gemini/v1beta/models/gemini-3.1-flash-lite:generateContent", &gemini_call())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the fallback was refused too: the answer says so");
+    let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(error["error"]["status"], "PERMISSION_DENIED");
+
+    let models: Vec<String> = fake.seen.lock().unwrap().iter().map(|s| serde_json::from_slice::<serde_json::Value>(&s.body).unwrap()["model"].as_str().unwrap().to_string()).collect();
+    assert_eq!(models, ["google/gemini-3.1-flash-lite", "google/gemini-4-neon"], "two attempts, never more");
+    let rows = sink.wait_for(2).await;
+    assert_eq!(rows[1].outcome, RequestOutcome::HttpError);
 }
