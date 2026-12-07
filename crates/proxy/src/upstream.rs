@@ -144,12 +144,15 @@ pub(crate) enum Transport {
     PlainAllowed,
 }
 
-/// The client to the providers: rustls with ring and the webpki roots,
-/// verifying the provider's name; HTTP/1.1.
+/// The client to the providers: rustls with aws-lc-rs (hybrid post-quantum
+/// key exchange first) and the webpki roots, verifying the provider's name;
+/// TLS 1.3 and HTTP/1.1.
 pub(crate) fn client(transport: Transport) -> anyhow::Result<Client> {
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()?
+    // TLS 1.3 only: every provider Axel talks to offers it, and 1.2's legacy
+    // suites and renegotiation are attack surface nothing here needs.
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let mut http = HttpConnector::new();
