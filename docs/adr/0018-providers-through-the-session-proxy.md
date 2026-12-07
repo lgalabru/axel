@@ -13,6 +13,9 @@ models behind one key, under OpenRouter-style names (`anthropic/claude-opus-5.5`
 
 - Claude Code and Codex already reach a custom endpoint (ADR 0017), but send
   their own model names, which Nous refuses (`claude-haiku-5-5` is a 404).
+- Codex sends its MCP and built-in tools as `namespace` tools and routes a
+  call by the `namespace` field beside its bare `name`; it has no option to
+  send flat tools. Nous's Responses API accepts only flat `function` tools.
 - Antigravity (`agy` 1.5.25) reaches a custom endpoint only in the Gemini API:
   `modelProvider: "gemini"` in its `settings.json`, `GEMINI_API_KEY`, and
   `GOOGLE_GEMINI_BASE_URL`. Nous has no Gemini API.
@@ -41,13 +44,21 @@ inspected (rows are written only if it is), and:
 - **Renames the model** in the body: `claude-opus-5-5[1m]` to
   `anthropic/claude-opus-5.5`, `gpt-5.5` to `openai/gpt-5.5`. A body it can't
   read (compressed, not JSON, no model) is refused before Nous could bill it.
+- **Flattens Codex's namespaces.** Each namespaced tool, and each namespaced
+  call in the history, goes up as one function named `<namespace>__<name>`
+  (or, past 64 bytes, a readable prefix and a stable hash). The map is
+  rebuilt from each request; on the way back each event line naming a
+  flattened call gets its `namespace` and bare `name` back as the line
+  completes, so the stream still streams.
 - **Translates Antigravity's Gemini calls** on a third side,
   `/<secret>/gemini/v1beta/models/<model>:(stream)generateContent`, routed only
   on Nous and only for a plain model name. Each becomes one chat completions
-  call; the answer comes back whole, as one server-sent event for a streaming
-  call. The provider's `reasoning_details` ride in the Gemini parts'
-  `thoughtSignature`, which `agy` returns verbatim, so reasoning carries across
-  tool calls with no state in the proxy. A model refused by policy is retried
+  call. A streaming call streams: text and reasoning go out as they arrive,
+  while tool calls (whose arguments arrive in pieces) are held, bounded, and
+  go out whole in the last chunk with the finish reason and usage. The
+  provider's `reasoning_details` ride in the Gemini parts' `thoughtSignature`,
+  which `agy` returns verbatim, so reasoning carries across tool calls with
+  no state in the proxy. A model refused by policy is retried
   once with `google/gemini-4-neon` (`AXEL_GEMINI_FALLBACK_MODEL`; empty for none).
 - **Points Antigravity at it** with `GOOGLE_GEMINI_BASE_URL`, a placeholder
   `GEMINI_API_KEY`, and `agy acp --gemini-dir ~/.axel/antigravity`, whose
@@ -61,20 +72,19 @@ account.
 ## Consequences
 
 One proxy, one security model (ADR 0017's eight points) for inspection and
-providers; Antigravity sessions on Nous show in the token inspector like any
-other. Verified end to end through `axel thread new … --runtime managed` on
-2026-12-06: Claude Code (`anthropic/claude-haiku-5.5`) and Antigravity
-(`google/gemini-4-carbon`, with the Neon fallback taken once) recorded with
-provider `nous`, and the running `agy` process's environment held the proxy URL
-and placeholder only.
+providers; sessions on Nous show in the token inspector like any other.
+Verified end to end through `axel thread new … --runtime managed` on
+2026-12-06 and 07: Claude Code (`anthropic/claude-haiku-5.5`), Antigravity
+(`google/gemini-4-carbon`, streaming, first chunk 19 s into a 116 s answer,
+and the Neon fallback taken once) and Codex (`openai/gpt-5.4-mini`, calling
+the namespaced `axel/list_agents`) all recorded with provider `nous`; the
+running `agy` process's environment held the proxy URL and placeholder only.
 
 Costs and gaps:
 
-- Gemini answers are not streamed: the first token arrives with the last.
-- Codex on Nous is refused by Nous today: Codex sends its MCP and app tools as
-  `namespace` tools, which Nous's Responses API rejects. Flattening them (and
-  restoring the names in the streamed answer) is the fix; until then Codex
-  shows Nous's 400.
+- A Gemini tool call reaches the harness only once its arguments are whole.
+- A Codex event line longer than 8 MiB passes through unrenamed (its call
+  then names an unknown tool) rather than be held without bound.
 - Gemini requests get no context breakdown in the inspector, only the model
   and usage.
 - Pane sessions (a harness's own CLI in a Rex pane) have no host, so no proxy:
