@@ -1,4 +1,4 @@
-//! Which threads the owner asked to inspect (ADR 0011).  Local-only: the
+//! Which threads the owner asked to inspect (ADR 0017).  Local-only: the
 //! switch is this machine's, never in the shared log.  A thread that was
 //! never turned on is off: the proxy carries credentials, so it runs only
 //! where it was asked for.

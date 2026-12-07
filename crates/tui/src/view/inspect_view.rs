@@ -442,15 +442,19 @@ fn badge(r: &ModelRequest, width: Option<usize>) -> Vec<Span<'static>> {
     vec![Span::styled(text, Style::default().fg(Color::Black).bg(provider_color(r.provider))), Span::raw(" ".repeat(pad))]
 }
 
-/// `claude-sonnet-5-5` reads as `sonnet-5-5`: the family says the provider.
+/// `claude-sonnet-5-5` reads as `sonnet-5-5`, and Nous's
+/// `anthropic/claude-sonnet-5.5` as `sonnet-5.5`: the family says the provider.
 fn short_model(model: &str) -> String {
-    model.strip_prefix("claude-").unwrap_or(model).to_string()
+    let name = model.rsplit_once('/').map_or(model, |(_, name)| name);
+    name.strip_prefix("claude-").unwrap_or(name).to_string()
 }
 
 fn provider_color(p: ModelProvider) -> Color {
     match p {
         ModelProvider::Anthropic => Color::Rgb(217, 119, 87),
         ModelProvider::OpenAi | ModelProvider::ChatGpt => Color::Rgb(16, 163, 127),
+        // Nous Research's own violet.
+        ModelProvider::Nous => Color::Rgb(124, 92, 255),
     }
 }
 

@@ -29,16 +29,19 @@ pub enum ModelProvider {
     OpenAi,
     /// ChatGPT's Codex backend, with a ChatGPT login.
     ChatGpt,
+    /// Nous Portal's inference API, with the owner's Nous key.
+    Nous,
 }
 
 impl ModelProvider {
-    pub const ALL: [ModelProvider; 3] = [ModelProvider::Anthropic, ModelProvider::OpenAi, ModelProvider::ChatGpt];
+    pub const ALL: [ModelProvider; 4] = [ModelProvider::Anthropic, ModelProvider::OpenAi, ModelProvider::ChatGpt, ModelProvider::Nous];
 
     pub fn as_str(self) -> &'static str {
         match self {
             ModelProvider::Anthropic => "anthropic",
             ModelProvider::OpenAi => "openai",
             ModelProvider::ChatGpt => "chatgpt",
+            ModelProvider::Nous => "nous",
         }
     }
 

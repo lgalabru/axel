@@ -34,6 +34,7 @@ mod team;
 mod reads;
 mod schedule;
 mod inspected;
+mod providers;
 mod remote;
 pub mod pricing;
 pub mod schema;
@@ -82,6 +83,7 @@ pub use model_requests::{
     ModelRequestFilter, RequestOutcome,
 };
 pub use inspected::INSPECTED_THREADS_MAX;
+pub use providers::Provider;
 pub use wire::kind;
 pub use schedule::{
     FinishReason, INTERVAL_SECS_MAX, INTERVAL_SECS_MIN, NEW_THREAD_PROJECTS_MAX, NewThreadSpec, PROMPT_BYTES_MAX,
