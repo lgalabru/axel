@@ -86,6 +86,13 @@ pub struct HostConfig {
     /// Problems from before the host ran (the inspector proxy would not
     /// start) for the thread: each becomes an item there once the host is up.
     pub notices: Vec<String>,
+    /// Arguments added after the adapter's command line (Antigravity on a
+    /// provider: `--gemini-dir`, its settings naming the provider).
+    pub adapter_args: Vec<String>,
+    /// Whether to read the harness's own plan limits (`agy --print /usage`):
+    /// not when a provider other than its own serves it, whose quota they
+    /// are not.
+    pub reads_plan_limits: bool,
 }
 
 /// A callback for each turn's number as it starts.
@@ -330,7 +337,8 @@ pub async fn run_host(
     let (tx, rx) = mpsc::unbounded_channel::<Event>();
 
     // Adapter.
-    let cmd = adapter_command(&cfg.harness);
+    let mut cmd = adapter_command(&cfg.harness);
+    cmd.extend(cfg.adapter_args.iter().cloned());
     let (stderr_tx, stderr_rx) = mpsc::unbounded_channel::<String>();
     let (mut child, transport_) = transport::spawn(&cmd, &cfg.cwd, &cfg.env, log.clone(), stderr_tx)?;
     forward_stderr(stderr_rx, tx.clone());
@@ -1707,6 +1715,9 @@ impl<W: Write> Host<W> {
     /// old: read on a task of its own, which reports back with
     /// [`Event::AgyUsage`], so the session never waits for it.
     fn refresh_agy_limits(&mut self) {
+        if !self.cfg.reads_plan_limits {
+            return;
+        }
         let Some((args, prefix)) = self.cfg.harness.plan_limits_command() else {
             return;
         };

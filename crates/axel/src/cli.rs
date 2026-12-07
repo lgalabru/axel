@@ -137,6 +137,12 @@ pub enum Command {
         #[arg(long, global = true)]
         thread: Option<String>,
     },
+    /// Who serves each harness's model calls on this machine: its own
+    /// provider, or Nous Portal on your Nous key.
+    Provider {
+        #[command(subcommand)]
+        command: Option<ProviderCommand>,
+    },
     /// Show the tokens each agent spent, in the top-right corner of this
     /// Rex window (again to hide it); outside Rex, right here.
     Usage {
@@ -752,6 +758,28 @@ pub enum ScreenArg {
     Usage,
     /// Each model request and what filled its context (the token inspector).
     Inspect,
+}
+
+/// `axel provider`'s commands.
+#[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
+pub enum ProviderCommand {
+    /// Each harness's provider, and whether the Nous key is set.
+    Status,
+    /// Run a harness on a provider from its next session: `native` (its own) or `nous`.
+    Use {
+        /// claude, codex or antigravity.
+        harness: String,
+        /// native or nous.
+        provider: String,
+    },
+    /// Store a provider's key in the keychain (typed without echo, or one line of stdin).
+    Key {
+        /// nous.
+        provider: String,
+        /// Remove the stored key instead.
+        #[arg(long)]
+        remove: bool,
+    },
 }
 
 /// The token inspector's switch.

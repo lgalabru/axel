@@ -1,4 +1,4 @@
-//! The token inspector's proxy for a managed session (ADR 0011): started by
+//! The token inspector's proxy for a managed session (ADR 0017): started by
 //! `axel session host` before the adapter, it sees every model request the
 //! harness makes and records its metadata in the store.
 //!
@@ -8,7 +8,7 @@
 //! `Sync`), fed by a bounded channel: a full channel drops rows rather than
 //! hold up a stream.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, mpsc};
@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axel_i18n::t;
-use axel_proxy::{OpenAiUpstream, Proxy, ProxyConfig, RequestSink};
-use axel_store::{Harness, ModelRequest, Store};
+use axel_proxy::{NousKey, OpenAiUpstream, Provider, Proxy, ProxyConfig, RequestSink};
+use axel_store::{Harness, ModelRequest, Provider as ProviderChoice, Store};
 
 /// Rows waiting for the writer.  Each request makes two, a harness makes a
 /// few per second at most, and a write takes about a millisecond: this
@@ -30,14 +30,16 @@ const SHUTDOWN_TIMEOUT_MS: u64 = 1_000;
 /// Largest `~/.codex/auth.json` read for its `auth_mode`: it holds a few tokens.
 const CODEX_AUTH_BYTES_MAX: u64 = 1024 * 1024;
 
-/// Whether the session runs through the inspector.
+/// Whether the session runs through its proxy.
 pub enum Inspection {
-    /// The owner hasn't turned it on, or a harness the proxy doesn't speak for.
+    /// No proxy: the owner hasn't turned the inspector on, the harness runs
+    /// on its own provider, or the proxy doesn't speak for the harness.
     Off,
     /// The proxy runs; the harness's environment points at it.
     On(Inspector),
-    /// The proxy could not start: the session runs direct, and the thread
-    /// is told why.
+    /// The inspector could not start: the session runs direct, and the
+    /// thread is told why.  (A provider's proxy that can't start is an
+    /// error instead: running direct would bill another account.)
     Failed { notice: String },
 }
 
@@ -45,7 +47,9 @@ pub enum Inspection {
 pub struct Inspector {
     proxy: Arc<Proxy>,
     runtime: tokio::runtime::Runtime,
-    writer: std::thread::JoinHandle<()>,
+    /// The rows' writer; `None` when the thread isn't inspected and the
+    /// proxy only serves a provider.
+    writer: Option<std::thread::JoinHandle<()>>,
 }
 
 /// Who the session is, for the rows.
@@ -54,6 +58,24 @@ pub struct Session<'a> {
     pub thread_id: &'a str,
     pub agent_pubkey: &'a str,
     pub harness: &'a Harness,
+}
+
+/// What the host adds to the adapter's launch for the proxy.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AdapterLaunch {
+    pub args: Vec<String>,
+    /// Whether the harness's own plan limits mean anything: not on a provider
+    /// other than its own.
+    pub reads_plan_limits: bool,
+}
+
+/// What the session's proxy is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Purpose {
+    /// The owner asked to inspect the thread: rows are recorded.
+    pub inspected: bool,
+    /// Who serves the harness here (`axel provider`).
+    pub provider: ProviderChoice,
 }
 
 /// Whether this session should run through the inspector: only when the
@@ -71,58 +93,99 @@ fn wanted_with(switched_on: bool, variable: Option<&str>) -> bool {
     }
 }
 
-/// Start the proxy for `session` when `wanted`, and point the harness's
-/// environment `env` at it.  Never fails: a proxy that can't start leaves
-/// `env` as it was.
-pub fn start(session: &Session<'_>, wanted: bool, env: &mut Vec<(String, String)>) -> Inspection {
+/// Start the session's proxy for `purpose`, and point the harness's
+/// environment `env` and adapter `launch` at it.  On its own provider, an
+/// inspector that can't start leaves `env` as it was and says so; on Nous,
+/// a proxy that can't start (no key, no port) is an error.
+pub fn start(session: &Session<'_>, purpose: Purpose, nous_key: Option<NousKey>, env: &mut Vec<(String, String)>, launch: &mut AdapterLaunch) -> Result<Inspection> {
+    launch.reads_plan_limits = purpose.provider == ProviderChoice::Native;
+    if purpose.provider == ProviderChoice::Nous {
+        anyhow::ensure!(purpose.provider.serves(session.harness), "Nous does not serve {}", session.harness);
+        let key = nous_key.context(t!("this harness runs on Nous but this machine has no Nous key: axel provider key nous"))?;
+        let provider = Provider::Nous { key, gemini_fallback_model: gemini_fallback_model() };
+        let inspector = Inspector::start(session, provider, purpose.inspected).context(t!("the session proxy for Nous could not start"))?;
+        inspector.point(session.harness, env, launch)?;
+        return Ok(Inspection::On(inspector));
+    }
     let is_proxied = matches!(session.harness, Harness::Claude | Harness::Codex);
-    if !wanted || !is_proxied {
-        return Inspection::Off;
+    if !purpose.inspected || !is_proxied {
+        return Ok(Inspection::Off);
     }
     // The user's own Anthropic endpoint is Claude's business only.
     let anthropic_upstream = if *session.harness == Harness::Claude { user_anthropic_base_url(env) } else { None };
-    match Inspector::start(session, anthropic_upstream) {
-        Ok(inspector) => {
-            inspector.point(session.harness, env);
-            Inspection::On(inspector)
-        }
+    let provider = Provider::Native { anthropic_upstream, openai_upstream: codex_upstream() };
+    let started = Inspector::start(session, provider, true).and_then(|inspector| {
+        inspector.point(session.harness, env, launch)?;
+        Ok(inspector)
+    });
+    Ok(match started {
+        Ok(inspector) => Inspection::On(inspector),
         Err(e) => Inspection::Failed {
             notice: t!("the token inspector could not start, so this session talks to its provider directly: {error}", error = format!("{e:#}")),
         },
+    })
+}
+
+/// The Gemini model a call refused by the Nous organization's policy is
+/// retried with: `AXEL_GEMINI_FALLBACK_MODEL` (empty: none), else Gemini 4
+/// Neon, the light Gemini 4 model, likeliest to be allowed.  `agy` picks
+/// helper models itself (a flash-lite one for titles).
+fn gemini_fallback_model() -> Option<String> {
+    match std::env::var("AXEL_GEMINI_FALLBACK_MODEL") {
+        Ok(model) if model.trim().is_empty() => None,
+        Ok(model) => Some(model.trim().to_string()),
+        Err(_) => Some(GEMINI_FALLBACK_MODEL.to_string()),
     }
 }
 
 impl Inspector {
-    fn start(session: &Session<'_>, anthropic_upstream: Option<String>) -> Result<Inspector> {
+    fn start(session: &Session<'_>, provider: Provider, records: bool) -> Result<Inspector> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(PROXY_THREADS)
             .thread_name("axel-inspector")
             .enable_all()
             .build()
             .context("starting the inspector's runtime")?;
-        let (sink, writer) = StoreSink::spawn(Store::default_path())?;
+        let (sink, writer): (Arc<dyn RequestSink>, _) = match records {
+            true => {
+                let (sink, writer) = StoreSink::spawn(Store::default_path())?;
+                (Arc::new(sink), Some(writer))
+            }
+            false => (Arc::new(NoRows), None),
+        };
         let config = ProxyConfig {
             session_id: session.session_id.to_string(),
             thread_id: session.thread_id.to_string(),
             agent_pubkey: session.agent_pubkey.to_string(),
-            anthropic_upstream,
-            openai_upstream: codex_upstream(),
+            provider,
         };
         // On failure the sink drops with the error, which ends the writer.
-        let proxy = runtime.block_on(Proxy::start(config, Arc::new(sink)))?;
+        let proxy = runtime.block_on(Proxy::start(config, sink))?;
         Ok(Inspector { proxy: Arc::new(proxy), runtime, writer })
     }
 
     /// Point the harness at the proxy: Claude Code by `ANTHROPIC_BASE_URL`
     /// (replacing the user's own, which became the upstream), Axel's Codex
-    /// adapter by `AXEL_CODEX_BASE_URL`, which it turns into `-c` flags.
-    fn point(&self, harness: &Harness, env: &mut Vec<(String, String)>) {
-        let (name, url) = match harness {
-            Harness::Claude => ("ANTHROPIC_BASE_URL", self.proxy.anthropic_base_url()),
-            Harness::Codex => ("AXEL_CODEX_BASE_URL", self.proxy.openai_base_url()),
-            other => unreachable!("start() proxies only Claude and Codex, not {other:?}"),
-        };
-        set_env(env, name, url);
+    /// adapter by `AXEL_CODEX_BASE_URL`, which it turns into `-c` flags, and
+    /// Antigravity by `GOOGLE_GEMINI_BASE_URL` with Axel's own settings
+    /// directory, whose `modelProvider` sends it there.
+    fn point(&self, harness: &Harness, env: &mut Vec<(String, String)>, launch: &mut AdapterLaunch) -> Result<()> {
+        match harness {
+            Harness::Claude => set_env(env, "ANTHROPIC_BASE_URL", self.proxy.anthropic_base_url()),
+            Harness::Codex => set_env(env, "AXEL_CODEX_BASE_URL", self.proxy.openai_base_url()),
+            Harness::Antigravity => {
+                let url = self.proxy.gemini_base_url().context("this provider serves no Gemini calls")?;
+                let gemini_dir = crate::paths::home().join("antigravity");
+                prepare_gemini_dir(&gemini_dir)?;
+                set_env(env, "GOOGLE_GEMINI_BASE_URL", url);
+                // `agy` needs a key to take this route; the proxy's secret is in
+                // the URL and Nous's key never leaves the host.
+                set_env(env, "GEMINI_API_KEY", GEMINI_KEY_PLACEHOLDER.to_string());
+                launch.args.extend(["--gemini-dir".to_string(), gemini_dir.display().to_string()]);
+            }
+            other => unreachable!("start() proxies only Claude, Codex and Antigravity, not {other:?}"),
+        }
+        Ok(())
     }
 
     /// What the host calls as each turn starts.
@@ -141,10 +204,71 @@ impl Inspector {
         }
         runtime.shutdown_timeout(Duration::from_millis(SHUTDOWN_TIMEOUT_MS));
         // Every sender went with the runtime's tasks: the writer drains and ends.
-        if writer.join().is_err() {
+        if writer.is_some_and(|writer| writer.join().is_err()) {
             eprintln!("axel: {}", t!("the inspector's writer stopped with an error"));
         }
     }
+}
+
+/// A proxy that only serves a provider records nothing: the thread isn't inspected.
+struct NoRows;
+
+impl RequestSink for NoRows {
+    fn record(&self, _request: &ModelRequest) {}
+}
+
+/// What `agy` is given as `GEMINI_API_KEY`: a placeholder it must have to
+/// take the custom-endpoint route.  The proxy ignores it.
+const GEMINI_KEY_PLACEHOLDER: &str = "axel-session-proxy";
+
+/// See [`gemini_fallback_model`].
+const GEMINI_FALLBACK_MODEL: &str = "google/gemini-4-neon";
+
+/// The `modelProvider` that makes `agy` call `GOOGLE_GEMINI_BASE_URL`.
+const GEMINI_MODEL_PROVIDER: &str = "gemini";
+
+/// Largest `settings.json` read: Antigravity's are under a KiB.
+const GEMINI_SETTINGS_BYTES_MAX: u64 = 1024 * 1024;
+
+/// Axel's own Antigravity directory (`--gemini-dir`), with `modelProvider`
+/// set.  Not the user's `~/.gemini`: there it would break `agy` run outside
+/// Axel, which has no proxy to call.
+fn prepare_gemini_dir(gemini_dir: &Path) -> Result<()> {
+    let settings_path = gemini_dir.join("antigravity-cli").join("settings.json");
+    let parent = settings_path.parent().expect("the settings file sits in a directory");
+    std::fs::create_dir_all(parent).with_context(|| format!("could not create {}", parent.display()))?;
+    let settings = match read_settings(&settings_path) {
+        Ok(text) => serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+            .with_context(|| format!("{} is not JSON", settings_path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(error) => return Err(error).with_context(|| format!("could not read {}", settings_path.display())),
+    };
+    let Some(updated) = with_gemini_provider(settings) else { return Ok(()) };
+    let temporary = settings_path.with_extension("json.tmp");
+    std::fs::write(&temporary, serde_json::to_vec_pretty(&updated)?).with_context(|| format!("could not write {}", temporary.display()))?;
+    std::fs::rename(&temporary, &settings_path).with_context(|| format!("could not replace {}", settings_path.display()))
+}
+
+fn read_settings(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?.take(GEMINI_SETTINGS_BYTES_MAX + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > GEMINI_SETTINGS_BYTES_MAX {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "larger than a settings file"));
+    }
+    Ok(text)
+}
+
+/// `settings` with `modelProvider` set, or `None` when it already is.
+fn with_gemini_provider(mut settings: serde_json::Value) -> Option<serde_json::Value> {
+    if settings.get("modelProvider").and_then(serde_json::Value::as_str) == Some(GEMINI_MODEL_PROVIDER) {
+        return None;
+    }
+    if !settings.is_object() {
+        settings = serde_json::json!({});
+    }
+    settings["modelProvider"] = serde_json::json!(GEMINI_MODEL_PROVIDER);
+    Some(settings)
 }
 
 /// The user's own `ANTHROPIC_BASE_URL`, if they set one: the proxy forwards
@@ -160,7 +284,7 @@ pub fn is_proxy_url(url: &str) -> bool {
     let mut segments = rest.split('/');
     let (Some(port), Some(secret), Some(side), None) = (segments.next(), segments.next(), segments.next(), segments.next()) else { return false };
     let is_secret = secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit());
-    port.parse::<u16>().is_ok() && is_secret && matches!(side, "anthropic" | "openai")
+    port.parse::<u16>().is_ok() && is_secret && matches!(side, "anthropic" | "openai" | "gemini")
 }
 
 fn set_env(env: &mut Vec<(String, String)>, name: &str, value: String) {
@@ -326,6 +450,49 @@ mod tests {
         assert!(!wanted_with(true, Some("0")), "AXEL_INSPECT=0 wins over the switch");
         assert!(!wanted_with(false, Some("yes")), "anything else leaves the switch as it is");
         assert!(wanted_with(true, Some("")));
+    }
+
+    fn session(harness: &Harness) -> Session<'_> {
+        Session { session_id: "S1", thread_id: "T1", agent_pubkey: "PK1", harness }
+    }
+
+    #[test]
+    fn a_harness_on_nous_without_a_key_does_not_start() {
+        let purpose = Purpose { inspected: false, provider: ProviderChoice::Nous };
+        let (mut env, mut launch) = (Vec::new(), AdapterLaunch::default());
+        let err = start(&session(&Harness::Antigravity), purpose, None, &mut env, &mut launch).err().expect("no key, no session");
+        assert!(format!("{err:#}").contains("axel provider key nous"), "{err:#}");
+        assert!(env.is_empty(), "nothing points anywhere");
+        let key = NousKey::new("sk-nous-test").ok();
+        assert!(start(&session(&Harness::Goose), purpose, key, &mut env, &mut launch).is_err(), "Nous serves no Goose");
+    }
+
+    #[test]
+    fn a_native_harness_uninspected_runs_without_a_proxy() {
+        let purpose = Purpose { inspected: false, provider: ProviderChoice::Native };
+        let (mut env, mut launch) = (Vec::new(), AdapterLaunch::default());
+        assert!(matches!(start(&session(&Harness::Antigravity), purpose, None, &mut env, &mut launch), Ok(Inspection::Off)));
+        assert!(launch.reads_plan_limits, "its own provider's quota is its own");
+        assert!(launch.args.is_empty() && env.is_empty());
+    }
+
+    #[test]
+    fn the_gemini_dir_gets_its_provider_and_keeps_the_rest() {
+        let updated = with_gemini_provider(serde_json::json!({"theme": "dark"})).unwrap();
+        assert_eq!(updated, serde_json::json!({"theme": "dark", "modelProvider": "gemini"}));
+        assert_eq!(with_gemini_provider(updated), None, "already set");
+        assert_eq!(with_gemini_provider(serde_json::json!([1])), Some(serde_json::json!({"modelProvider": "gemini"})));
+
+        let dir = tempfile::tempdir().unwrap();
+        prepare_gemini_dir(dir.path()).unwrap();
+        let path = dir.path().join("antigravity-cli").join("settings.json");
+        let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["modelProvider"], "gemini");
+        std::fs::write(&path, "\u{feff}{\"modelProvider\": \"gemini\", \"x\": 1}").unwrap();
+        prepare_gemini_dir(dir.path()).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"x\": 1"), "an up-to-date file is left alone");
+        std::fs::write(&path, "{not json").unwrap();
+        assert!(prepare_gemini_dir(dir.path()).is_err(), "a broken file is reported, never overwritten");
     }
 
     #[test]

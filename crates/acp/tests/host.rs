@@ -94,6 +94,8 @@ fn fixture(mode: RuntimeMode, harness: Harness, initial_prompt: Option<&str>) ->
         effort: None,
         on_turn: None,
         notices: Vec::new(),
+        adapter_args: Vec::new(),
+        reads_plan_limits: true,
         mcp_servers: Vec::new(),
         session_meta: None,
         model: None,

@@ -198,7 +198,7 @@ pub fn run(ctx: &Ctx, quiet: bool) -> Result<usize> {
     Ok(total)
 }
 
-/// The token inspector's request rows are kept this long (ADR 0011).
+/// The token inspector's request rows are kept this long (ADR 0017).
 const MODEL_REQUESTS_KEEP_DAYS: i64 = 30;
 
 /// Drop inspector rows older than [`MODEL_REQUESTS_KEEP_DAYS`] before `now_ms`.

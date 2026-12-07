@@ -2187,7 +2187,7 @@
 "The file manager launcher timed out.":
   zh-Hans: "文件管理器启动器超时。"
 
-# The token inspector's proxy, started by the session host (ADR 0011).
+# The token inspector's proxy, started by the session host (ADR 0017).
 "the token inspector could not start, so this session talks to its provider directly: {error}":
   zh-Hans: "token 检查器无法启动，因此本会话直接连接其提供方：{error}"
 "the token inspector is behind; some requests go unrecorded":
@@ -2232,3 +2232,45 @@
   zh-Hans: "Token 检查器已为 {n} 个话题开启："
 "The token inspector is on for 1 thread:":
   zh-Hans: "Token 检查器已为 1 个话题开启："
+
+# --- providers (ADR 0018) ---  provider 提供方 · key 密钥 · keychain 钥匙串
+"{harness} runs on {provider} from its next session":
+  zh-Hans: "{harness} 从下一个会话起使用 {provider}"
+"{name} does not hold a usable key":
+  zh-Hans: "{name} 中没有可用的密钥"
+"{provider} does not serve {harness}":
+  zh-Hans: "{provider} 不支持 {harness}"
+"could not open the keychain":
+  zh-Hans: "无法打开钥匙串"
+"could not read the Nous key from the keychain":
+  zh-Hans: "无法从钥匙串读取 Nous 密钥"
+"could not remove the Nous key":
+  zh-Hans: "无法移除 Nous 密钥"
+"could not store the Nous key in the keychain":
+  zh-Hans: "无法把 Nous 密钥存入钥匙串"
+"no Nous key on this machine yet: axel provider key nous":
+  zh-Hans: "这台机器上还没有 Nous 密钥：axel provider key nous"
+"Nous key removed":
+  zh-Hans: "已移除 Nous 密钥"
+"Nous key stored in the keychain":
+  zh-Hans: "Nous 密钥已存入钥匙串"
+"Nous key: not set (axel provider key nous)":
+  zh-Hans: "Nous 密钥：未设置（axel provider key nous）"
+"Nous key: set":
+  zh-Hans: "Nous 密钥：已设置"
+"Nous key: unreadable ({error})":
+  zh-Hans: "Nous 密钥：无法读取（{error}）"
+"Nous key":
+  zh-Hans: "Nous 密钥"
+"only Nous takes a key":
+  zh-Hans: "只有 Nous 需要密钥"
+"the key on stdin is longer than {max} bytes":
+  zh-Hans: "标准输入中的密钥超过 {max} 字节"
+"the keychain's Nous key is not usable; set it again with `axel provider key nous`":
+  zh-Hans: "钥匙串中的 Nous 密钥不可用；请用 `axel provider key nous` 重新设置"
+"the session proxy for Nous could not start":
+  zh-Hans: "Nous 的会话代理无法启动"
+"this harness runs on Nous but this machine has no Nous key: axel provider key nous":
+  zh-Hans: "此工具使用 Nous，但这台机器上没有 Nous 密钥：axel provider key nous"
+"unknown provider {provider}: native or nous":
+  zh-Hans: "未知的提供方 {provider}：native 或 nous"

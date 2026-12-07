@@ -820,7 +820,7 @@ fn spawn_codex(cwd: &PathBuf) -> Result<Arc<Codex>, RpcError> {
 }
 
 /// `-c` flags that send Codex's model requests through the session's
-/// inspector proxy (ADR 0011), as a custom model provider: Codex ignores
+/// inspector proxy (ADR 0017), as a custom model provider: Codex ignores
 /// `OPENAI_BASE_URL` with a ChatGPT login, but a provider that
 /// `requires_openai_auth` keeps the login and sends it to `base_url`.  Only
 /// a loopback `http` URL of plain characters is used, so nothing in it can

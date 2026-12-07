@@ -271,6 +271,15 @@ fn host(session_id: &str, single_turn: bool, timeout_seconds: Option<u64>) -> Re
     if let Some(profile) = ClaudeProfile::load(&agent.pubkey)? {
         profile.configure_host()?;
     }
+    // The provider and its key, read before `harness_env` scrubs the key's
+    // variable from this process.  Unlike the inspector's switch, an
+    // unreadable provider is an error: guessing would bill one account for
+    // what the owner meant for another.
+    let provider = ctx.store.harness_provider(&agent.harness)?;
+    let nous_key = match provider {
+        axel_store::Provider::Nous => super::provider::nous_key()?,
+        axel_store::Provider::Native => None,
+    };
     let mut env = harness_env(&thread.id, &session.id, &agent);
     // After harness_env, which edits our environment while single-threaded:
     // the proxy's runtime starts threads.
@@ -278,7 +287,9 @@ fn host(session_id: &str, single_turn: bool, timeout_seconds: Option<u64>) -> Re
     // Off unless the owner asked for it on this thread (`axel inspect on`, or
     // AXEL_INSPECT=1 for one session); an unreadable switch is off.
     let switched_on = ctx.store.thread_inspected(&thread.id).unwrap_or(false);
-    let inspection = super::inspector::start(&inspected, super::inspector::wanted(switched_on), &mut env);
+    let purpose = super::inspector::Purpose { inspected: super::inspector::wanted(switched_on), provider };
+    let mut launch = super::inspector::AdapterLaunch::default();
+    let inspection = super::inspector::start(&inspected, purpose, nous_key, &mut env, &mut launch)?;
     let (on_turn, notices) = match &inspection {
         super::inspector::Inspection::On(inspector) => (Some(inspector.turn_hook()), Vec::new()),
         super::inspector::Inspection::Failed { notice } => (None, vec![notice.clone()]),
@@ -318,6 +329,8 @@ fn host(session_id: &str, single_turn: bool, timeout_seconds: Option<u64>) -> Re
         // The inspector proxy stamps each model request with its turn.
         on_turn,
         notices,
+        adapter_args: launch.args,
+        reads_plan_limits: launch.reads_plan_limits,
     };
     std::fs::create_dir_all(cfg.socket_path.parent().expect("socket_path joins onto the run directory"))?;
     std::fs::create_dir_all(cfg.log_path.parent().expect("log_path joins onto the logs directory"))?;
@@ -343,6 +356,9 @@ fn harness_env(thread_id: &str, session_id: &str, agent: &axel_store::Agent) -> 
         // SAFETY: single-threaded here, before the tokio runtime starts.
         unsafe { std::env::remove_var(k) };
     }
+    // The Nous key was read already; no child of this host may inherit it.
+    // SAFETY: single-threaded here, before any runtime starts.
+    unsafe { std::env::remove_var(super::provider::NOUS_KEY_ENV) };
     // A host started from inside another managed session (an agent summoning
     // one) inherits that session's inspector URLs: they name a proxy that is
     // not this session's and dies with the other one.  Only our own goes in.
@@ -353,6 +369,7 @@ fn harness_env(thread_id: &str, session_id: &str, agent: &axel_store::Agent) -> 
         }
     }
     let mut env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| k == "PATH" || k == "HOME" || k.starts_with("ANTHROPIC_") || k.starts_with("OPENAI_") || k.starts_with("CODEX_") || k.starts_with("AXEL_")).collect();
+    assert!(env.iter().all(|(k, _)| k != super::provider::NOUS_KEY_ENV), "the Nous key never reaches a harness");
     env.push(("AXEL_THREAD".into(), thread_id.to_string()));
     env.push(("AXEL_SESSION".into(), session_id.to_string()));
     env.push(("AXEL_AGENT".into(), agent.pubkey.clone()));
