@@ -149,6 +149,10 @@ pub enum Command {
         /// Reconcile native logs and print 24-hour estimates instead of opening the pane.
         #[arg(long)]
         refresh: bool,
+        /// The usage dashboard instead: rankings, peak hours and insights, in a
+        /// large Rex pane (again to hide it); outside Rex, in your browser.
+        #[arg(long, conflicts_with = "refresh")]
+        web: bool,
     },
     /// Check Rex, keystore and database health.
     Doctor,
@@ -332,6 +336,12 @@ pub enum WebCommand {
         thread: String,
         #[arg(long, default_value = "messages", value_name = "messages|composer|activity|controls", value_parser = crate::cmd::display::parse_pane)]
         view: crate::cmd::display::Pane,
+    },
+    /// This pane shows the usage dashboard (what `axel usage --web` opens in Rex).
+    Usage {
+        /// Serve it and open it in your browser instead, until interrupted.
+        #[arg(long)]
+        browser: bool,
     },
 }
 

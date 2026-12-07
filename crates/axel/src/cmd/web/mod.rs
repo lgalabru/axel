@@ -19,6 +19,7 @@ mod guard;
 mod server;
 mod terminal;
 mod theme;
+mod usage;
 mod view;
 
 use std::path::PathBuf;
@@ -107,7 +108,7 @@ pub fn pane(thread_id: &str, view: Pane) -> Result<()> {
             u.run();
         }
     });
-    let running = server::start(Arc::new(backend), view, "")?;
+    let running = server::start(Arc::new(backend), server::Site::Thread(view), "")?;
     let started = Instant::now();
     // Terminal mode draws in this pane.  A temporary profile keeps each pane
     // apart from the owner's Ladybird (cookies, history) and from each other.
@@ -180,7 +181,7 @@ fn fall_back(thread_id: &str, view: Pane, why: &str) -> Result<()> {
 /// stdout, until interrupted.  For a desktop browser, and for tests.
 pub fn serve(thread_id: &str, view: Pane) -> Result<()> {
     let backend = ThreadBackend::open(thread_id, view)?;
-    let running = server::start(Arc::new(backend), view, "")?;
+    let running = server::start(Arc::new(backend), server::Site::Thread(view), "")?;
     println!("{}", running.url()?);
     // Flushing makes the address readable by whoever started us; if stdout
     // is gone there is no one to read it either.
@@ -188,6 +189,84 @@ pub fn serve(thread_id: &str, view: Pane) -> Result<()> {
     // Until interrupted: serving is all this command does.
     loop {
         std::thread::park();
+    }
+}
+
+/// `axel web usage`: this pane shows the usage dashboard, drawn by
+/// Ladybird; where it can't draw, the terminal usage screen.
+pub fn usage_pane() -> Result<()> {
+    let Some(browser) = ladybird() else {
+        eprintln!("axel: {}", t!("{why}; showing it as terminal text", why = t!("Ladybird isn't installed")));
+        return super::ui::run_usage_inline();
+    };
+    super::resume::come_back_as(&["web", "usage"], std::env::current_dir().ok().as_deref());
+    super::ui::on_hangup(terminal::end_running);
+    let running = server::start(Arc::new(UsageBackend::open()?), server::Site::Usage, "")?;
+    let started = Instant::now();
+    let fit = |size: &terminal::PaneSize, ratio: f64, colors: &terminal::Colors| {
+        running.set_theme(&theme::css(colors, theme::font_px(size, ratio)));
+        running.url()
+    };
+    let outcome = terminal::run(&browser, &["--headless=terminal", "--temporary-profile"], device_pixel_ratio, fit);
+    let early = started.elapsed() < Duration::from_secs(FALLBACK_WINDOW_SECS) && running.served() == 0;
+    match outcome {
+        Ok(status) if early && !status.success() => {
+            eprintln!("axel: {}", t!("{why}; showing it as terminal text", why = t!("Ladybird couldn't draw here ({status})", status = status)));
+            super::ui::run_usage_inline()
+        }
+        Ok(_) => Ok(()),
+        Err(e) if early => {
+            eprintln!("axel: {}", t!("{why}; showing it as terminal text", why = t!("Ladybird couldn't draw here ({status})", status = format!("{e:#}"))));
+            super::ui::run_usage_inline()
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `axel web usage --browser`: serve the dashboard, open it in the default
+/// browser, and print its address, until interrupted.
+pub fn usage_browser() -> Result<()> {
+    let running = server::start(Arc::new(UsageBackend::open()?), server::Site::Usage, "")?;
+    let url = running.url()?;
+    println!("{}", t!("usage dashboard: {url} (Ctrl-C to stop)", url = url));
+    // Flushing makes the address readable by whoever started us; if stdout
+    // is gone there is no one to read it either.
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    // Without an opener the printed address is the way in.
+    if let Err(e) = std::process::Command::new(opener).arg(&url).status() {
+        eprintln!("axel: {}", t!("could not open a browser ({error}); open the address above", error = e));
+    }
+    // Until interrupted: serving is all this command does.
+    loop {
+        std::thread::park();
+    }
+}
+
+/// The usage dashboard's data: every agent's usage, read-only.
+struct UsageBackend {
+    reader: Mutex<axel_store::Store>,
+}
+
+impl UsageBackend {
+    fn open() -> Result<UsageBackend> {
+        let reader = axel_store::Store::open_default().context(t!("opening ~/.axel/axel.db"))?;
+        Ok(UsageBackend { reader: Mutex::new(reader) })
+    }
+}
+
+impl server::Backend for UsageBackend {
+    fn load(&self) -> Result<Value> {
+        let store = self.reader.lock().map_err(|_| anyhow::anyhow!("the usage reader is poisoned"))?;
+        usage::load(&store, chrono::Local::now())
+    }
+
+    fn marker(&self) -> Option<(i64, i64)> {
+        self.reader.lock().ok()?.usage_marker().ok()
+    }
+
+    fn act(&self, _action: Action, _body: &Value) -> Result<Value> {
+        bail!("{}", t!("the usage dashboard only reads"))
     }
 }
 

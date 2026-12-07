@@ -2274,3 +2274,13 @@
   zh-Hans: "此工具使用 Nous，但这台机器上没有 Nous 密钥：axel provider key nous"
 "unknown provider {provider}: native or nous":
   zh-Hans: "未知的提供方 {provider}：native 或 nous"
+
+# --- usage dashboard ---  dashboard 仪表板
+"could not open a browser ({error}); open the address above":
+  zh-Hans: "无法打开浏览器（{error}）；请打开上面的地址"
+"opening the usage dashboard in Rex":
+  zh-Hans: "正在 Rex 中打开用量仪表板"
+"the usage dashboard only reads":
+  zh-Hans: "用量仪表板只读"
+"usage dashboard: {url} (Ctrl-C to stop)":
+  zh-Hans: "用量仪表板：{url}（按 Ctrl-C 停止）"

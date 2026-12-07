@@ -163,6 +163,37 @@ pub fn toggle_usage() -> Result<()> {
     Ok(())
 }
 
+/// `axel usage --web`: the usage dashboard in a large floating pane over
+/// this Rex window (Ladybird draws it there, and on Rex's iPhone app), or,
+/// when it's open, closed.  Outside Rex, in the browser.
+pub fn toggle_usage_web() -> Result<()> {
+    let Some(env) = axel_rex::detect() else {
+        return super::web::usage_browser();
+    };
+    let rex = axel_rex::Rex::new(env);
+    let open = floating_layers(&rex, &[USAGE_WEB_LABEL])?;
+    if !open.is_empty() {
+        for layer in open {
+            rex.close_layer(&layer).ok();
+        }
+        return Ok(());
+    }
+    let exe = std::env::current_exe().context(t!("locating the axel binary"))?.to_string_lossy().into_owned();
+    let cmd = vec![exe, "web".into(), "usage".into()];
+    let cwd = std::env::current_dir().ok();
+    rex.new_floating_terminal_with_focus(USAGE_WEB_LABEL, INSPECT_BOUNDS, &cmd, cwd.as_deref(), &passthrough_env(), true)
+        .context(t!("opening the usage dashboard in Rex"))?;
+    Ok(())
+}
+
+/// The terminal usage screen, here: where the dashboard can't be drawn.
+pub(super) fn run_usage_inline() -> Result<()> {
+    run_inline(Some(ScreenArg::Usage), None)
+}
+
+/// The usage dashboard's floating pane.
+const USAGE_WEB_LABEL: &str = "usage dashboard";
+
 /// `axel inspect`: the token inspector in a large floating pane over this
 /// Rex window, or, when it's open, closed. Outside Rex, the same screen
 /// right here. It starts on `thread`, else `$AXEL_THREAD`, else every thread.
