@@ -16,6 +16,7 @@
 mod analyze;
 mod gemini;
 mod gemini_call;
+mod gemini_stream;
 mod nous;
 mod observe;
 mod record;

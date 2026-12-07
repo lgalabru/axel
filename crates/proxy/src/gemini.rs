@@ -298,7 +298,7 @@ fn response_parts(message: &Value) -> Vec<Value> {
     parts
 }
 
-fn function_call_part(call: &Value) -> Value {
+pub(crate) fn function_call_part(call: &Value) -> Value {
     let function = call.get("function").cloned().unwrap_or_else(|| json!({}));
     let arguments = function.get("arguments").and_then(Value::as_str).unwrap_or("{}");
     // A model that emits arguments that are not JSON gets them back as one string,
@@ -315,7 +315,7 @@ fn function_call_part(call: &Value) -> Value {
     }})
 }
 
-fn finish_reason(reason: Option<&str>) -> &'static str {
+pub(crate) fn finish_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("stop" | "tool_calls" | "function_call") | None => "STOP",
         Some("length") => "MAX_TOKENS",
@@ -324,7 +324,7 @@ fn finish_reason(reason: Option<&str>) -> &'static str {
     }
 }
 
-fn usage_metadata(usage: Option<&Value>) -> Value {
+pub(crate) fn usage_metadata(usage: Option<&Value>) -> Value {
     let count = |pointer: &str| usage.and_then(|u| u.pointer(pointer)).and_then(Value::as_u64).unwrap_or(0);
     let prompt = count("/prompt_tokens");
     let completion = count("/completion_tokens");
@@ -339,13 +339,13 @@ fn usage_metadata(usage: Option<&Value>) -> Value {
     })
 }
 
-fn encode_signature(details: &Value) -> String {
+pub(crate) fn encode_signature(details: &Value) -> String {
     STANDARD.encode(details.to_string())
 }
 
 /// `None` for a signature the proxy didn't make (Google's own, from a session
 /// that started on Google's endpoint): it means nothing to the provider.
-fn decode_signature(signature: &str) -> Option<Value> {
+pub(crate) fn decode_signature(signature: &str) -> Option<Value> {
     let bytes = STANDARD.decode(signature).ok()?;
     let details: Value = serde_json::from_slice(&bytes).ok()?;
     details.is_array().then_some(details)

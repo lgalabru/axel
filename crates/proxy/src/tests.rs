@@ -599,14 +599,19 @@ fn gemini_call() -> String {
     .to_string()
 }
 
+/// What Nous streams for one text delta and one tool call, split the way it
+/// splits them, with keep-alive comments between.
+const CHAT_EVENTS: [&str; 5] = [
+    ": OPENROUTER PROCESSING\n\ndata: {\"model\":\"google/gemini-4-carbon\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"REPLY-TEXT-NEVER-STORED\"}}]}\n\n",
+    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"Pa\"}}]}}]}\n\ndata: {\"choices\":[{\"delta\":{\"tool_ca",
+    "lls\":[{\"index\":0,\"function\":{\"arguments\":\"th\\\":\\\"a\\\"}\"}}]}}]}\n\n",
+    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":9,\"prompt_tokens_details\":{\"cached_tokens\":20}}}\n\ndata: [DONE]\n\n",
+];
+
 #[tokio::test]
-async fn a_gemini_call_is_translated_to_chat_completions_and_back() {
-    let answer = serde_json::json!({
-        "model": "google/gemini-4-carbon",
-        "choices": [{"finish_reason": "tool_calls", "message": {"content": null, "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": "{\"Path\":\"a\"}"}}]}}],
-        "usage": {"prompt_tokens": 50, "completion_tokens": 9, "prompt_tokens_details": {"cached_tokens": 20}},
-    });
-    let fake = fake_provider("", chat_answer(StatusCode::OK, answer)).await;
+async fn a_streamed_gemini_call_streams_back_translated() {
+    let fake = fake_provider("", Canned::sse(&CHAT_EVENTS)).await;
     let sink = Arc::new(Sink::default());
     let proxy = nous_proxy_to(&fake, &sink, None).await;
     assert!(proxy.gemini_base_url().unwrap().ends_with("/gemini"));
@@ -615,24 +620,84 @@ async fn a_gemini_call_is_translated_to_chat_completions_and_back() {
     let (status, body) = send(&proxy, call).await;
     assert_eq!(status, StatusCode::OK);
 
-    let text = std::str::from_utf8(&body).unwrap();
-    let event: serde_json::Value = serde_json::from_str(text.strip_prefix("data: ").unwrap().trim()).unwrap();
-    assert_eq!(event["candidates"][0]["content"]["parts"][0]["functionCall"]["name"], "read_file");
+    let chunks: Vec<serde_json::Value> = std::str::from_utf8(&body)
+        .unwrap()
+        .split("\r\n\r\n")
+        .filter(|event| !event.is_empty())
+        .map(|event| serde_json::from_str(event.strip_prefix("data: ").unwrap()).unwrap())
+        .collect();
+    assert_eq!(chunks.len(), 2, "the text as it came, then the call whole: {chunks:?}");
+    assert_eq!(chunks[0]["candidates"][0]["content"]["parts"][0]["text"], REPLY_TEXT);
+    let call = &chunks[1]["candidates"][0]["content"]["parts"][0]["functionCall"];
+    assert_eq!(*call, serde_json::json!({"id": "c1", "name": "read_file", "args": {"Path": "a"}}));
+    assert_eq!(chunks[1]["usageMetadata"]["promptTokenCount"], 50);
 
     let seen = fake.seen.lock().unwrap().clone();
     assert_eq!(seen[0].path_and_query, "/chat/completions");
     assert_eq!(seen[0].headers["authorization"], format!("Bearer {NOUS_KEY}").as_str());
     assert!(!format!("{:?}", seen[0].headers).contains(TOKEN), "the harness's placeholder key stays home");
     let sent: serde_json::Value = serde_json::from_slice(&seen[0].body).unwrap();
-    assert_eq!(sent["model"], "google/gemini-4-carbon");
+    assert_eq!((sent["model"].as_str(), sent["stream"].as_bool()), (Some("google/gemini-4-carbon"), Some(true)));
+    assert_eq!(sent["stream_options"]["include_usage"], true);
     assert_eq!(sent["messages"][1]["content"], PROMPT);
 
     let rows = sink.wait_for(2).await;
     let row = &rows[1];
-    assert_eq!((row.provider, row.outcome), (ModelProvider::Nous, RequestOutcome::Completed));
+    assert_eq!((row.provider, row.outcome, row.streamed), (ModelProvider::Nous, RequestOutcome::Completed, true));
     assert_eq!(row.endpoint, "/v1beta/models:streamGenerateContent");
     assert_eq!((row.input_tokens, row.cache_read_tokens, row.output_tokens), (Some(30), Some(20), Some(9)));
+    assert!(row.first_byte_ms.is_some());
     assert_nothing_secret(&rows);
+}
+
+#[tokio::test]
+async fn the_first_chunk_reaches_the_harness_before_nous_finishes() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mut canned = Canned::sse(&CHAT_EVENTS);
+    canned.gate = Some(gate.clone());
+    let fake = fake_provider("", canned).await;
+    let sink = Arc::new(Sink::default());
+    let proxy = nous_proxy_to(&fake, &sink, None).await;
+    let mut sender = connect(proxy.port()).await;
+    let response = sender.send_request(request(&proxy, Method::POST, "gemini/v1beta/models/gemini-4-carbon:streamGenerateContent", &gemini_call())).await.unwrap();
+    let mut body = response.into_body();
+    // Nous holds every chunk after the first until the gate opens.
+    let first = tokio::time::timeout(Duration::from_millis(WAIT_MS), body.frame()).await.expect("the first chunk streamed").unwrap().unwrap();
+    assert!(std::str::from_utf8(first.data_ref().unwrap()).unwrap().contains(REPLY_TEXT));
+    gate.notify_one();
+    let rest = body.collect().await.unwrap().to_bytes();
+    assert!(std::str::from_utf8(&rest).unwrap().contains("functionCall"));
+}
+
+#[tokio::test]
+async fn a_whole_gemini_call_is_answered_whole() {
+    let answer = serde_json::json!({
+        "model": "google/gemini-4-carbon",
+        "choices": [{"finish_reason": "stop", "message": {"content": "hi"}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+    });
+    let fake = fake_provider("", chat_answer(StatusCode::OK, answer)).await;
+    let sink = Arc::new(Sink::default());
+    let proxy = nous_proxy_to(&fake, &sink, None).await;
+    let (status, body) = send(&proxy, request(&proxy, Method::POST, "gemini/v1beta/models/gemini-4-carbon:generateContent", &gemini_call())).await;
+    assert_eq!(status, StatusCode::OK);
+    let answer: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(answer["candidates"][0]["content"]["parts"][0]["text"], "hi");
+    let sent: serde_json::Value = serde_json::from_slice(&fake.seen.lock().unwrap()[0].body).unwrap();
+    assert!(sent.get("stream").is_none(), "a whole call asks for a whole answer");
+    assert!(!sink.wait_for(2).await[1].streamed);
+}
+
+#[tokio::test]
+async fn a_provider_error_mid_stream_ends_it_with_a_gemini_error() {
+    let events = ["data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n", "data: {\"error\":{\"code\":502,\"message\":\"upstream died\"}}\n\n"];
+    let fake = fake_provider("", Canned::sse(&events)).await;
+    let sink = Arc::new(Sink::default());
+    let proxy = nous_proxy_to(&fake, &sink, None).await;
+    let (_, body) = send(&proxy, request(&proxy, Method::POST, "gemini/v1beta/models/gemini-4-carbon:streamGenerateContent", &gemini_call())).await;
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(text.contains("\"par\"") && text.contains("upstream died") && text.contains("UNAVAILABLE"), "{text}");
+    assert_eq!(sink.wait_for(2).await[1].outcome, RequestOutcome::HttpError);
 }
 
 #[tokio::test]
