@@ -189,8 +189,40 @@ pub(crate) enum ProxyBody {
     Translated(Box<crate::gemini_call::TranslatedBody>),
 }
 
+/// The provider's body as it comes, or with Codex's namespaces restored.
+pub(crate) enum UpstreamBody {
+    Plain(Incoming),
+    Renamed(Box<crate::namespaces::RenamedBody>),
+}
+
+impl Body for UpstreamBody {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        match self.get_mut() {
+            UpstreamBody::Plain(body) => Pin::new(body).poll_frame(cx),
+            UpstreamBody::Renamed(body) => Pin::new(body.as_mut()).poll_frame(cx),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            UpstreamBody::Plain(body) => body.is_end_stream(),
+            UpstreamBody::Renamed(body) => body.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            UpstreamBody::Plain(body) => body.size_hint(),
+            UpstreamBody::Renamed(_) => SizeHint::default(),
+        }
+    }
+}
+
 pub(crate) struct ObservedBody {
-    inner: Incoming,
+    inner: UpstreamBody,
     observer: Observer,
     recording: Option<Recording>,
     status: StatusCode,
@@ -198,7 +230,7 @@ pub(crate) struct ObservedBody {
 }
 
 impl ObservedBody {
-    pub(crate) fn new(inner: Incoming, observer: Observer, mut recording: Recording, status: StatusCode) -> ObservedBody {
+    pub(crate) fn new(inner: UpstreamBody, observer: Observer, mut recording: Recording, status: StatusCode) -> ObservedBody {
         recording.answered(status);
         let mut body = ObservedBody { inner, observer, recording: Some(recording), status, response_bytes: 0 };
         // An empty body is never polled: it ends here.

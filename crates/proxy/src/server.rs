@@ -24,6 +24,8 @@ use crate::observe::{Observer, Shape};
 use crate::record::{Failure, ObservedBody, Owner, ProxyBody, Recording};
 use crate::route::{self, Endpoint, Refusal, Secret};
 use crate::upstream::{Client, Credential, Upstream, Upstreams};
+use crate::namespaces::{Layout, NameMap, RenamedBody};
+use crate::record::UpstreamBody;
 use crate::{gemini_call, nous};
 
 /// Most connections served at once; one more is closed as it arrives.  A
@@ -147,8 +149,8 @@ async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Result<Respo
     if let Some(model) = &accepted.gemini_model {
         return Ok(gemini_call::serve(&shared, endpoint, model, &body, started).await);
     }
-    let outgoing_body = match &shared.upstreams.credential {
-        Credential::PassThrough => body.clone(),
+    let (outgoing_body, names) = match &shared.upstreams.credential {
+        Credential::PassThrough => (body.clone(), NameMap::default()),
         Credential::Nous(_) => match body_for_nous(endpoint, &parts.headers, &body) {
             Ok(renamed) => renamed,
             Err(refusal) => return Ok(bare(refusal.status())),
@@ -160,7 +162,7 @@ async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Result<Respo
     let recording = Recording::start(shared.sink.clone(), shared.owner(), provider, endpoint, analysis, request_bytes, started);
     let outgoing = upstream_request(parts, upstream, &shared.upstreams.credential, endpoint, outgoing_body);
     match shared.client.request(outgoing).await {
-        Ok(response) => Ok(respond(response, endpoint, recording)),
+        Ok(response) => Ok(respond(response, endpoint, recording, names)),
         Err(e) => {
             recording.fail(if e.is_connect() { Failure::Connect } else { Failure::Request });
             Ok(bare(StatusCode::BAD_GATEWAY))
@@ -171,14 +173,15 @@ async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Result<Respo
 /// The body Nous gets: the model renamed to its slug.  A body the proxy
 /// can't read (compressed, not JSON, no model) is refused here, before Nous
 /// would bill for it.
-fn body_for_nous(endpoint: Endpoint, headers: &HeaderMap, body: &Bytes) -> Result<Bytes, Refusal> {
+fn body_for_nous(endpoint: Endpoint, headers: &HeaderMap, body: &Bytes) -> Result<(Bytes, NameMap), Refusal> {
     if !endpoint.has_context() {
-        return Ok(body.clone());
+        return Ok((body.clone(), NameMap::default()));
     }
     if is_encoded(headers) {
         return Err(Refusal::BadBody);
     }
-    nous::body_for_nous(endpoint.side(), body).map(Bytes::from).ok_or(Refusal::BadBody)
+    let (renamed, names) = nous::body_for_nous(endpoint.side(), body).ok_or(Refusal::BadBody)?;
+    Ok((Bytes::from(renamed), names))
 }
 
 /// The whole body, up to [`REQUEST_BODY_BYTES_MAX`] and within
@@ -239,11 +242,22 @@ fn upstream_request(parts: Parts, upstream: &Upstream, credential: &Credential, 
     request
 }
 
-fn respond(response: Response<Incoming>, endpoint: Endpoint, recording: Recording) -> Response<ProxyBody> {
+/// The provider's answer, observed on its way to the harness; with Codex's
+/// namespaces restored when the request's were flattened (`names`).
+fn respond(response: Response<Incoming>, endpoint: Endpoint, recording: Recording, names: NameMap) -> Response<ProxyBody> {
     let (mut parts, body) = response.into_parts();
     strip_hop_by_hop(&mut parts.headers);
     let shape = shape(endpoint, &parts.headers);
     let observer = Observer::new(endpoint.side(), shape);
+    let body = match names.is_empty() {
+        true => UpstreamBody::Plain(body),
+        false => {
+            let layout = if shape == Shape::Stream { Layout::Stream } else { Layout::Whole };
+            // The length changes with the names.
+            parts.headers.remove(header::CONTENT_LENGTH);
+            UpstreamBody::Renamed(Box::new(RenamedBody::new(body, names, layout)))
+        }
+    };
     let body = ObservedBody::new(body, observer, recording, parts.status);
     Response::from_parts(parts, ProxyBody::Observed(Box::new(body)))
 }

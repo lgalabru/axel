@@ -716,3 +716,44 @@ async fn a_gemini_model_refused_by_policy_is_retried_once_with_the_fallback() {
     let rows = sink.wait_for(2).await;
     assert_eq!(rows[1].outcome, RequestOutcome::HttpError);
 }
+
+#[tokio::test]
+async fn codex_namespaces_go_to_nous_flat_and_come_back_namespaced() {
+    let events = [
+        "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"name\":\"mcp__ax",
+        "el__send\",\"arguments\":\"{}\",\"call_id\":\"c2\"}}\n\n",
+        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"openai/gpt-5.5\",\"output\":[{\"type\":\"function_call\",\"name\":\"mcp__axel__send\"}],\"usage\":{\"input_tokens\":12,\"output_tokens\":3}}}\n\n",
+    ];
+    let fake = fake_provider("", Canned::sse(&events)).await;
+    let sink = Arc::new(Sink::default());
+    let proxy = nous_proxy_to(&fake, &sink, None).await;
+    let codex = serde_json::json!({
+        "model": "gpt-5.5",
+        "stream": true,
+        "tools": [{"type": "namespace", "name": "mcp__axel", "tools": [{"type": "function", "name": "send", "parameters": {"type": "object"}}]}],
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": PROMPT}]},
+            {"type": "function_call", "namespace": "mcp__axel", "name": "send", "arguments": "{}", "call_id": "c1"},
+            {"type": "function_call_output", "call_id": "c1", "output": TOOL_OUTPUT},
+        ],
+    });
+    let (status, body) = send(&proxy, request(&proxy, Method::POST, "openai/responses", &codex.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let sent: serde_json::Value = serde_json::from_slice(&fake.seen.lock().unwrap()[0].body).unwrap();
+    assert_eq!(sent["model"], "openai/gpt-5.5");
+    assert_eq!(sent["tools"], serde_json::json!([{"type": "function", "name": "mcp__axel__send", "parameters": {"type": "object"}}]));
+    assert_eq!(sent["input"][1]["name"], "mcp__axel__send");
+    assert!(sent["input"][1].get("namespace").is_none());
+
+    let text = std::str::from_utf8(&body).unwrap();
+    let datas: Vec<serde_json::Value> = text.lines().filter_map(|l| l.strip_prefix("data: ")).map(|d| serde_json::from_str(d).unwrap()).collect();
+    assert_eq!(datas.len(), 2, "{text}");
+    assert_eq!((datas[0]["item"]["namespace"].as_str(), datas[0]["item"]["name"].as_str()), (Some("mcp__axel"), Some("send")), "a call split across chunks is renamed whole");
+    assert_eq!(datas[1]["response"]["output"][0]["namespace"], "mcp__axel");
+    assert!(text.contains("event: response.completed\n"), "other lines pass as they were");
+
+    let rows = sink.wait_for(2).await;
+    assert_eq!((rows[1].outcome, rows[1].input_tokens, rows[1].output_tokens), (RequestOutcome::Completed, Some(12), Some(3)), "usage still read through the renaming");
+    assert_nothing_secret(&rows);
+}

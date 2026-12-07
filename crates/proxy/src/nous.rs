@@ -12,6 +12,7 @@ use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
 use crate::analyze::clean_model;
+use crate::namespaces::{self, NameMap};
 use crate::route::Side;
 
 /// Nous Portal's inference API root.
@@ -127,16 +128,22 @@ fn strip_date(name: &str) -> &str {
     }
 }
 
-/// The request body with its `model` renamed for Nous. `None` when the body
-/// is not a JSON object naming a model Nous could serve: the proxy refuses it
-/// rather than send Nous something it would bill for and fail.
-pub(crate) fn body_for_nous(side: Side, body: &[u8]) -> Option<Vec<u8>> {
+/// The request body as Nous takes it: the `model` renamed, and Codex's tool
+/// namespaces flattened (with the map to restore them in the answer).
+/// `None` when the body is not a JSON object naming a model Nous could
+/// serve: the proxy refuses it rather than send Nous something it would
+/// bill for and fail.
+pub(crate) fn body_for_nous(side: Side, body: &[u8]) -> Option<(Vec<u8>, NameMap)> {
     let mut json: Value = serde_json::from_slice(body).ok()?;
     let object = json.as_object_mut()?;
     let model = object.get("model")?.as_str()?;
     let renamed = model_for_nous(side, model)?;
     object.insert("model".into(), Value::String(renamed));
-    serde_json::to_vec(&json).ok()
+    let names = match side {
+        Side::OpenAi => namespaces::flatten_request(object),
+        Side::Anthropic | Side::Gemini => NameMap::default(),
+    };
+    Some((serde_json::to_vec(&json).ok()?, names))
 }
 
 #[cfg(test)]
@@ -174,7 +181,8 @@ mod tests {
 
     #[test]
     fn the_body_keeps_everything_but_the_model_name() {
-        let body = body_for_nous(Side::Anthropic, br#"{"model":"claude-opus-5-5","max_tokens":5,"stream":true}"#).unwrap();
+        let (body, names) = body_for_nous(Side::Anthropic, br#"{"model":"claude-opus-5-5","max_tokens":5,"stream":true}"#).unwrap();
+        assert!(names.is_empty());
         let json: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json, serde_json::json!({"model": "anthropic/claude-opus-5.5", "max_tokens": 5, "stream": true}));
     }
