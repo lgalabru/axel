@@ -293,6 +293,18 @@ the thread on `127.0.0.1` from that process and runs `Ladybird
 pane. Ladybird draws the page as Kitty graphics, and `R` comes from the pane's
 pixels per cell.
 
+The usage dashboard is the same machinery on a page of its own: `axel usage
+--web` opens it in a large floating Rex pane (`axel web usage`, which Rex's
+iPhone app shows too), or outside Rex in the browser (`--browser`). It reads
+every session's usage by the hour (`Store::usage_hours`) and shows, for today,
+7 days, 30 days or all time, in tokens or estimated cost: the total against
+the period before, a mirrored dotted chart of tokens sent and written (btop's
+style, as the terminal token graph), rankings of agents, models, threads and
+days, the hours and weekdays you work, averages per turn and day, where the
+tokens go (cache, fresh input, output), and a few plain sentences on what
+stands out (cache use, context against output, cost per turn by model, peak
+hours, heavy threads and days). It only reads.
+
 Ladybird runs on a pty of the pane process's own (`web/terminal.rs`), one row
 taller than the pane. Terminal mode keeps its last row for a status line (the
 page's address and port, its keys) with no option to hide it. Here that row is
@@ -404,6 +416,7 @@ pane.
 | Pane | Comes back as |
 |---|---|
 | A thread's web panes | `axel web pane T --view V` |
+| The usage dashboard | `axel web usage` |
 | A thread's stream, composer, tokens pane | the same command: `axel thread stream T`, `axel thread compose T`, `axel ui --screen usage --thread T` |
 | An agent's session, managed host or harness in a pane | `axel session resume S`, with the session's work directory as `cwd` |
 | The floating launcher, its threads list, the corner tokens pane, questions | nothing: they are summoned, not kept |

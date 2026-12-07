@@ -658,6 +658,17 @@ impl Store { pub fn change_marker(&self) -> Result<(i64, i64), Error>; }   // (l
 // POST /api/attach {paths: String} -> {attachments: [{path, name}]} resolves terminal drops;
 // POST /api/attach {name: String, data: String} stores one base64 image, same response.
 // Up to 8 attachments, 10 MiB each; upload body at most 14 MiB. Images: PNG, JPEG, GIF, WebP.
+// Usage dashboard: `axel usage --web` (a floating Rex pane "usage dashboard" running `axel web usage`; again to close; outside Rex, `axel web usage --browser`).
+// `axel web usage` draws it with Ladybird in this pane (else the terminal usage screen); `--browser` serves it, opens the default browser, prints the address.
+// server::Site { Thread(Pane), Usage } picks the page, stylesheet, script and data route (/api/thread or /api/usage); every site also serves /axolotl.png.
+// axel-store: pub struct UsageHour { hour: i64 /* Unix seconds, multiple of 3600 */, agent_pubkey, model: Option<String>, thread_id, totals: UsageTotals }
+//   impl Store { pub fn usage_hours(&self, since: i64) -> Result<Vec<UsageHour>>  /* effective_usage_log grouped by hour, agent, model, thread; newest first; ≤ USAGE_HOURS_MAX = 200 000 */;
+//                pub fn usage_marker(&self) -> Result<(i64, i64)> /* newest rowid of usage_log and native_usage */ }
+// /api/usage: {now, first, periods: {today|week|month|all: {key, start, end, days, totals, previous|null, average {tokens, cost},
+//   series {start, bucket_secs, sent[], received[]}, hours[24], week[7][24] (Monday first, local time), active_days,
+//   agents|models|threads {rows[≤32] {key, name, color?, totals}, others|null {count, totals}}, top_days [{date, weekday, totals}]}}};
+//   totals {tokens, input, cache_read, cache_write, output, reasoning, turns, cost}. Today: hourly, against yesterday to the same time;
+//   7 days: hourly; 30 days: 4-hourly; all: daily (merged past 120 columns), at most 400 days back. Rows with no tokens and no cost aren't ranked.
 // POST (JSON, Origin of this server) /api/send {text, steer, attachments?: [String]} · /api/answer {session_id, item_id, option_id} · /api/cancel {session_id}
 //   · /api/cycle_mode {session_id} → {mode}; thread-owned live managed sessions only, same cycle as terminal Shift+Tab
 //   · /api/control {outcome, confirmed} → {confirm} | {note} | {close} · /api/open_controls {} → 200 JSON, or 409 {error}
