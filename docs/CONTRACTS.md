@@ -525,6 +525,12 @@ loaded. Axel's own adapters take it in `_meta.axel.effort`: `claude-acp` starts 
 (`thread/start` and `thread/resume`). That holds while the harness runs under that adapter
 (`Harness::has_builtin_adapter` and no `AXEL_ACP_CLAUDE` / `AXEL_ACP_CODEX` override naming another
 program); behind an override it is an ACP agent like any other and gets no `_meta.axel.effort`.
+Axel's own adapters also advertise ACP `configOptions` (`model`, `mode`, and `effort` in category
+`thought_level`, offering the levels the session's model supports) and take
+`session/set_config_option`, so any ACP client can change them during a session: `claude-acp`
+applies effort live (`apply_flag_settings` with `effortLevel`), `codex-acp` from the next turn
+(`turn/start`'s `effort`). The host, which prefers a model selector from `configOptions`, selects
+models for these adapters that way too.
 Every other harness is asked through ACP `configOptions`: the select option with category
 `thought_level`, else one whose id or name says effort, reasoning or thinking (never one that says
 summary, and one offering effort levels before one that does not), gets

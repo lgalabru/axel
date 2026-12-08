@@ -879,7 +879,8 @@ in three ways:
   - `acceptEdits` asks on request, in a workspace-write sandbox;
   - `plan` is read-only;
   - `bypassPermissions` never asks and has no sandbox;
-- it supports `session/set_model`;
+- it supports `session/set_model`, and `configOptions` with `session/set_config_option`
+  (model, mode, effort; effort goes on the next `turn/start`);
 - it passes the identity prompt as Codex developer instructions.
 
 `AXEL_ACP_CODEX=codex-acp` goes back to Zed's. `crates/acp/tests/codex_acp.rs` checks it
@@ -904,7 +905,10 @@ applied by capability, never by harness name:
   Pi `--thinking`, Grok `--reasoning-effort`);
 - a managed session under one of **Axel's own adapters** gets it in `_meta.axel.effort` of
   `session/new` / `session/load`, and the adapter starts the harness at it (Claude Code
-  `--effort`, Codex `model_reasoning_effort` in the thread's config overrides);
+  `--effort`, Codex `model_reasoning_effort` in the thread's config overrides). The adapters
+  also advertise an effort selector in `configOptions` (category `thought_level`), so other
+  ACP clients (Zed, t3code) can change it during a session: Claude Code live
+  (`apply_flag_settings`), Codex from the next turn;
 - **any other ACP agent**, a Claude or Codex behind an `AXEL_ACP_CLAUDE` / `AXEL_ACP_CODEX`
   override included, is set through the effort selector it advertises in `configOptions`
   (category `thought_level`, else one named for effort, reasoning or thinking, never a
