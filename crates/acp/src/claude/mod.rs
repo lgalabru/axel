@@ -74,6 +74,8 @@ struct Session {
     steering: Mutex<Steering>,
     /// What the turn spent, from Claude's messages and results.
     meter: Mutex<ClaudeMeter>,
+    /// The model, mode and effort, for `configOptions`.
+    config: Mutex<crate::config::SessionConfig>,
 }
 
 /// Messages sent into a running turn (`_axel/steer`). Claude takes each in
@@ -275,7 +277,7 @@ impl Agent {
                 let (session, reply, commands) = self.create_session(&params, Some(sid.clone()))?;
                 replay(&self.client, &sid, &file);
                 self.send_commands_later(session, commands);
-                Ok(json!({ "modes": reply.get("modes"), "models": reply.get("models") }))
+                Ok(json!({ "modes": reply.get("modes"), "models": reply.get("models"), "configOptions": reply.get("configOptions") }))
             }
             "session/prompt" => self.prompt(&params),
             "session/cancel" => self.cancel(&params),
@@ -289,6 +291,7 @@ impl Agent {
                 let s = self.session(&params)?;
                 let model = params.get("modelId").and_then(Value::as_str).unwrap_or("");
                 s.control(json!({ "subtype": "set_model", "model": model }), CONTROL_TIMEOUT).map_err(RpcError::invalid)?;
+                s.config.lock().expect("config lock").set_model(model);
                 Ok(json!({}))
             }
             "session/set_mode" => {
@@ -297,10 +300,41 @@ impl Agent {
                 s.set_mode(mode);
                 s.control(json!({ "subtype": "set_permission_mode", "mode": mode.as_str() }), CONTROL_TIMEOUT)
                     .map_err(|e| RpcError::invalid(if e.is_empty() { "Invalid Mode".into() } else { e }))?;
+                s.config.lock().expect("config lock").set_mode(mode.as_str());
                 Ok(json!({}))
             }
+            "session/set_config_option" => self.set_config_option(&params),
             other => Err(RpcError::not_found(other)),
         }
+    }
+
+    /// `session/set_config_option`: the model, the mode or the effort. Effort
+    /// changes live, through Claude Code's `apply_flag_settings`.
+    fn set_config_option(&self, params: &Value) -> RpcResult {
+        let s = self.session(params)?;
+        let (id, value) = crate::config::request(params)?;
+        let mut config = s.config.lock().expect("config lock").clone();
+        match id.as_str() {
+            crate::config::MODEL => {
+                s.control(json!({ "subtype": "set_model", "model": value }), CONTROL_TIMEOUT).map_err(RpcError::invalid)?;
+                config.set_model(&value);
+            }
+            crate::config::MODE => {
+                let mode = PermissionMode::parse(&value).ok_or_else(|| RpcError::invalid("Invalid Mode"))?;
+                s.control(json!({ "subtype": "set_permission_mode", "mode": mode.as_str() }), CONTROL_TIMEOUT).map_err(RpcError::invalid)?;
+                s.set_mode(mode);
+                config.set_mode(mode.as_str());
+            }
+            crate::config::EFFORT => {
+                config.set_effort(&value)?;
+                s.control(json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": value } }), CONTROL_TIMEOUT)
+                    .map_err(RpcError::invalid)?;
+            }
+            other => return Err(RpcError::invalid(format!("Unknown config option {other}"))),
+        }
+        let options = config.options();
+        *s.config.lock().expect("config lock") = config;
+        Ok(json!({ "configOptions": options }))
     }
 
     /// `session/cancel`: interrupt Claude's turn.
@@ -343,10 +377,15 @@ impl Agent {
         let session = self.start_claude(&cwd, &args, &session_id, resume.is_some())?;
         let init = session.control(initialize_request(&meta), INITIALIZE_TIMEOUT).map_err(RpcError::internal)?;
         let models = select_model(&session, &init, &cwd);
+        let modes = json!({ "currentModeId": PermissionMode::Default.as_str(), "availableModes": available_modes() });
+        let config = session_config(&session, &init, models.clone(), modes.clone());
+        let options = config.options();
+        *session.config.lock().expect("config lock") = config;
         let reply = json!({
             "sessionId": session_id,
             "models": models,
-            "modes": { "currentModeId": PermissionMode::Default.as_str(), "availableModes": available_modes() },
+            "modes": modes,
+            "configOptions": options,
         });
         let commands = init.get("commands").cloned().unwrap_or(Value::Array(vec![]));
         Ok((session_id, reply, commands))
@@ -375,6 +414,7 @@ impl Agent {
             hooked: Mutex::new(HashSet::new()),
             steering: Mutex::new(Steering::default()),
             meter: Mutex::new(if resumed { ClaudeMeter::resumed() } else { ClaudeMeter::default() }),
+            config: Mutex::new(crate::config::SessionConfig::default()),
         });
         self.spawn_reader(session.clone(), stdout, tx);
         self.spawn_idle_relay(session.clone());
@@ -1025,6 +1065,33 @@ fn select_model(session: &Session, init: &Value, cwd: &Path) -> Value {
         "availableModels": models.iter().map(|m| json!({ "modelId": m.get("value"), "name": m.get("displayName"), "description": m.get("description") })).collect::<Vec<_>>(),
         "currentModelId": current.as_ref().and_then(|m| m.get("value")),
     })
+}
+
+/// The session's config options: the effort levels each model supports
+/// (Claude's `initialize` lists them), and the effort Claude runs at now
+/// (`get_settings`, which reflects `--effort`).
+fn session_config(session: &Session, init: &Value, models: Value, modes: Value) -> crate::config::SessionConfig {
+    let levels = init
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("supportsEffort").and_then(Value::as_bool) == Some(true))
+        .filter_map(|m| {
+            let id = m.get("value")?.as_str()?.to_string();
+            let levels = m.get("supportedEffortLevels")?.as_array()?.iter().filter_map(|l| l.as_str().map(String::from)).collect();
+            Some((id, levels))
+        })
+        .collect();
+    let effort = match session.control(json!({ "subtype": "get_settings" }), CONTROL_TIMEOUT) {
+        Ok(settings) => settings.pointer("/applied/effort").and_then(Value::as_str).map(String::from),
+        Err(e) => {
+            // The session still works; the effort option shows no current value.
+            eprintln!("[axel claude-acp] get_settings: {e}");
+            None
+        }
+    };
+    crate::config::SessionConfig { models, modes, levels, effort }
 }
 
 /// The ACP session modes: Claude Code's permission modes, bypass only where

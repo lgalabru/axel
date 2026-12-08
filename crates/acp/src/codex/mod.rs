@@ -154,6 +154,9 @@ struct Session {
     turn: Mutex<Option<String>>,
     /// What each turn spent, from Codex's token reports.
     meter: Mutex<CodexMeter>,
+    /// The model, mode and effort, for `configOptions`; the effort goes on
+    /// each turn (`turn/start`'s `effort`).
+    config: Mutex<crate::config::SessionConfig>,
 }
 
 struct Agent {
@@ -270,7 +273,7 @@ impl Agent {
             "session/load" => {
                 let sid = params.get("sessionId").and_then(Value::as_str).unwrap_or("").to_string();
                 let reply = self.open(&params, Some(sid))?;
-                Ok(json!({ "modes": reply.get("modes"), "models": reply.get("models") }))
+                Ok(json!({ "modes": reply.get("modes"), "models": reply.get("models"), "configOptions": reply.get("configOptions") }))
             }
             "session/prompt" => self.prompt(&params),
             // A message into the running turn: Codex adds it to the turn's
@@ -305,13 +308,37 @@ impl Agent {
                 let s = self.session(&params)?;
                 let mode = params.get("modeId").and_then(Value::as_str).and_then(Mode::parse).ok_or_else(|| RpcError::invalid("Invalid Mode"))?;
                 *s.mode.lock().expect("mode lock") = mode;
+                s.config.lock().expect("config lock").set_mode(mode.as_str());
                 Ok(json!({}))
             }
             "session/set_model" => {
                 let s = self.session(&params)?;
                 let model = params.get("modelId").and_then(Value::as_str).filter(|m| !m.is_empty()).map(String::from);
+                if let Some(model) = &model {
+                    s.config.lock().expect("config lock").set_model(model);
+                }
                 *s.model.lock().expect("model lock") = model;
                 Ok(json!({}))
+            }
+            "session/set_config_option" => {
+                let s = self.session(&params)?;
+                let (id, value) = crate::config::request(&params)?;
+                let mut config = s.config.lock().expect("config lock");
+                match id.as_str() {
+                    crate::config::MODEL => {
+                        *s.model.lock().expect("model lock") = Some(value.clone());
+                        config.set_model(&value);
+                    }
+                    crate::config::MODE => {
+                        let mode = Mode::parse(&value).ok_or_else(|| RpcError::invalid("Invalid Mode"))?;
+                        *s.mode.lock().expect("mode lock") = mode;
+                        config.set_mode(mode.as_str());
+                    }
+                    // Codex takes it on the next turn (`turn/start`'s `effort`).
+                    crate::config::EFFORT => config.set_effort(&value)?,
+                    other => return Err(RpcError::invalid(format!("Unknown config option {other}"))),
+                }
+                Ok(json!({ "configOptions": config.options() }))
             }
             other => Err(RpcError::not_found(other)),
         }
@@ -350,6 +377,7 @@ impl Agent {
             model: Mutex::new(None),
             turn: Mutex::new(None),
             meter: Mutex::new(CodexMeter::new(current_model.clone())),
+            config: Mutex::new(crate::config::SessionConfig::default()),
         });
         self.sessions.lock().expect("sessions lock").insert(thread_id.clone(), session.clone());
         self.read_limits_later(&codex);
@@ -361,12 +389,22 @@ impl Agent {
                 }
             }
         }
-        let models = list_models(&codex, current_model);
+        let (models, levels) = list_models(&codex, current_model);
+        let modes = modes(Mode::Default);
+        let config = crate::config::SessionConfig {
+            models: models.clone(),
+            modes: modes.clone(),
+            levels,
+            effort: started.get("reasoningEffort").and_then(Value::as_str).map(String::from),
+        };
+        let options = config.options();
+        *session.config.lock().expect("config lock") = config;
         self.send_commands_later(&thread_id);
         Ok(json!({
             "sessionId": thread_id,
-            "modes": modes(Mode::Default),
+            "modes": modes,
             "models": models,
+            "configOptions": options,
         }))
     }
 
@@ -414,6 +452,9 @@ impl Agent {
             let mut turn = json!({ "threadId": s.id, "input": input, "approvalPolicy": approval, "sandboxPolicy": sandbox });
             if let Some(m) = s.model.lock().expect("model lock").clone() {
                 turn["model"] = json!(m);
+            }
+            if let Some(effort) = s.config.lock().expect("config lock").effort.clone() {
+                turn["effort"] = json!(effort);
             }
             Some(s.codex.request("turn/start", turn, START_TIMEOUT).map_err(RpcError::internal)?)
         };
@@ -866,25 +907,41 @@ fn thread_params(params: &Value, cwd: &Path) -> Value {
 }
 
 /// The ACP `models` for a session reply: what Codex lists (but hides), and
-/// the thread's model, else Codex's default.
-fn list_models(codex: &Codex, current_model: Option<String>) -> Value {
+/// the thread's model, else Codex's default; with the effort levels each
+/// model supports (`supportedReasoningEfforts`).
+fn list_models(codex: &Codex, current_model: Option<String>) -> (Value, HashMap<String, Vec<String>>) {
     // Without the list the session still runs, on Codex's default model.
-    let listed = codex.request("model/list", json!({}), START_TIMEOUT).unwrap_or_else(|e| {
+    // Hidden models are asked for too: the thread may run on one (a model set
+    // in Codex's config), and its effort levels are needed all the same.
+    let listed = codex.request("model/list", json!({ "includeHidden": true }), START_TIMEOUT).unwrap_or_else(|e| {
         eprintln!("[axel codex-acp] model/list: {e}");
         Value::Null
     });
+    let current = current_model.or_else(|| {
+        listed.get("data").and_then(Value::as_array)?.iter().find(|m| m.get("isDefault").and_then(Value::as_bool) == Some(true))?.get("id")?.as_str().map(String::from)
+    });
+    // Hidden models stay out of the picker, unless the thread runs on one.
     let models: Vec<Value> = listed
         .get("data")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|m| !m.get("hidden").and_then(Value::as_bool).unwrap_or(false))
+        .filter(|m| !m.get("hidden").and_then(Value::as_bool).unwrap_or(false) || m.get("id").and_then(Value::as_str) == current.as_deref())
         .map(|m| json!({ "modelId": m.get("id"), "name": m.get("displayName"), "description": m.get("description") }))
         .collect();
-    let current = current_model.or_else(|| {
-        listed.get("data").and_then(Value::as_array)?.iter().find(|m| m.get("isDefault").and_then(Value::as_bool) == Some(true))?.get("id")?.as_str().map(String::from)
-    });
-    json!({ "availableModels": models, "currentModelId": current })
+    let levels = listed
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = m.get("id")?.as_str()?.to_string();
+            let levels: Vec<String> =
+                m.get("supportedReasoningEfforts")?.as_array()?.iter().filter_map(|e| e.get("reasoningEffort").and_then(Value::as_str).map(String::from)).collect();
+            (!levels.is_empty()).then_some((id, levels))
+        })
+        .collect();
+    (json!({ "availableModels": models, "currentModelId": current }), levels)
 }
 
 /// ACP plan entries from `turn/plan/updated`.

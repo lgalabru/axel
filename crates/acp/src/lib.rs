@@ -13,6 +13,8 @@ pub mod claude;
 #[cfg(feature = "managed")]
 pub mod codex;
 #[cfg(feature = "managed")]
+mod config;
+#[cfg(feature = "managed")]
 pub mod attach;
 #[cfg(feature = "managed")]
 pub mod catchup;
