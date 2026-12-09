@@ -555,7 +555,23 @@ impl Stream {
 
     /// A row as terminal output; a run of tool calls links to its details.
     fn row_ansi(&self, v: &ThreadView, row: &Row, width: usize) -> Vec<String> {
-        let mut lines: Vec<String> = render_row(v, row, width).iter().map(to_ansi).collect();
+        let mut lines: Vec<String> = if let Row::Prose(i) = row
+            && let Some((head, body)) = crate::view::thread_view::agent_prose_rich(v, *i, width.saturating_sub(1))
+        {
+            let mut out: Vec<String> = head
+                .into_iter()
+                .map(|mut l| {
+                    l.spans.insert(0, Span::raw(" "));
+                    to_ansi(&l)
+                })
+                .collect();
+            for runs in body {
+                out.push(format!(" {}", rich_to_ansi(&runs)));
+            }
+            out
+        } else {
+            render_row(v, row, width).iter().map(to_ansi).collect()
+        };
         if let (Row::Fold(idx), Some(base), Some(first)) = (row, &self.links, lines.first_mut()) {
             let link = crate::util::ToolsLink { fold: v.data.items[idx[0]].id.clone(), ..base.clone() };
             *first = crate::util::hyperlink(&link.url(), first);
@@ -827,6 +843,32 @@ pub fn to_ansi(line: &Line) -> String {
     s
 }
 
+/// Styled runs as ANSI text, wrapping linked runs in OSC 8 hyperlinks.
+fn rich_to_ansi(runs: &[crate::view::markdown::Run]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < runs.len() {
+        let url = runs[i].url.as_deref();
+        let mut chunk = String::new();
+        while i < runs.len() && runs[i].url.as_deref() == url {
+            let sgr = sgr(runs[i].style);
+            let content: std::borrow::Cow<str> =
+                if runs[i].text.contains(['\n', '\r']) { runs[i].text.replace(['\n', '\r'], " ").into() } else { runs[i].text.as_str().into() };
+            if sgr.is_empty() {
+                chunk.push_str(&content);
+            } else {
+                chunk.push_str(&format!("\x1b[{sgr}m{content}\x1b[0m"));
+            }
+            i += 1;
+        }
+        match url {
+            Some(u) => out.push_str(&crate::util::hyperlink(u, &chunk)),
+            None => out.push_str(&chunk),
+        }
+    }
+    out
+}
+
 fn sgr(st: Style) -> String {
     let mut codes: Vec<String> = Vec::new();
     let m = st.add_modifier;
@@ -882,14 +924,26 @@ mod tests {
     use crate::thread::fixtures;
 
     fn plain(s: &str) -> String {
-        // Strip SGR sequences for assertions.
+        // Strip SGR and OSC sequences for assertions.
         let mut out = String::new();
         let mut it = s.chars().peekable();
         while let Some(c) = it.next() {
             if c == '\x1b' {
-                for d in it.by_ref() {
-                    if d.is_ascii_alphabetic() {
-                        break;
+                match it.peek() {
+                    Some(']') => {
+                        while let Some(d) = it.next() {
+                            if d == '\x07' || (d == '\x1b' && it.peek() == Some(&'\\')) {
+                                it.next_if_eq(&'\\');
+                                break;
+                            }
+                        }
+                    }
+                    _ => {
+                        for d in it.by_ref() {
+                            if d.is_ascii_alphabetic() {
+                                break;
+                            }
+                        }
                     }
                 }
             } else {
@@ -1087,6 +1141,19 @@ mod tests {
     fn ansi_styles_spans() {
         let l = Line::from(vec![Span::raw("a "), Span::styled("b", Style::default().fg(Color::Indexed(179)).bold())]);
         assert_eq!(to_ansi(&l), "a \x1b[1;38;5;179mb\x1b[0m");
+    }
+
+    #[test]
+    fn rich_to_ansi_emits_osc8_per_link_without_counting_escape_width() {
+        use crate::util::Editor;
+        use crate::view::markdown::md_rich_lines_with;
+        let lines = md_rich_lines_with("修复 [index.html](file:///Users/me/index.html#L10-L20) 完毕", 80, Style::default(), Editor::Zed);
+        let encoded = rich_to_ansi(&lines[0]);
+        assert!(encoded.contains("\x1b]8;;zed://file/Users/me/index.html:10\x1b\\"), "{encoded:?}");
+        assert!(encoded.contains("index.html:10-20"), "{encoded:?}");
+        assert!(encoded.contains("\x1b]8;;\x1b\\"), "{encoded:?}");
+        assert_eq!(plain(&encoded), "修复 index.html:10-20 完毕");
+        assert_eq!(screen_rows(&encoded, 40), 1, "OSC 8 sequences take zero terminal columns");
     }
 
     #[test]

@@ -10,7 +10,9 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use axel_i18n::t;
-use axel_tui::util::{ActivityLink, CopyLink, DiffLink, RevealLink, ToolsLink};
+use axel_tui::util::{ActivityLink, CopyLink, DiffLink, Editor, RevealLink, ToolsLink};
+#[cfg(test)]
+use axel_tui::util::url_path;
 
 use crate::paths;
 
@@ -326,58 +328,6 @@ fn duration(ms: i64) -> String {
         10_000..=59_999 => format!("{}s", ms / 1000),
         _ => format!("{}m{:02}s", ms / 60_000, (ms % 60_000) / 1000),
     }
-}
-
-/// What a click on a file opens: `$EDITOR`, when it is an editor with a URL
-/// scheme that takes a line, else the file as `file://` (its default app).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Editor {
-    File,
-    Zed,
-    VsCode,
-    Cursor,
-}
-
-impl Editor {
-    fn from_env() -> Self {
-        Self::named(&std::env::var("EDITOR").unwrap_or_default())
-    }
-
-    /// From an `$EDITOR` value (`zed --wait`, `/usr/local/bin/code -w`).
-    fn named(editor: &str) -> Self {
-        let exe = editor.split_whitespace().next().unwrap_or("");
-        match exe.rsplit('/').next().unwrap_or("") {
-            "zed" | "zeditor" => Editor::Zed,
-            "code" | "code-insiders" => Editor::VsCode,
-            "cursor" => Editor::Cursor,
-            _ => Editor::File,
-        }
-    }
-
-    /// The link to `path` (absolute), at `line` when the editor can go there.
-    fn url(self, path: &Path, line: Option<usize>) -> String {
-        let path = url_path(path);
-        let at = line.map(|l| format!(":{l}")).unwrap_or_default();
-        match self {
-            Editor::File => format!("file://{path}"),
-            Editor::Zed => format!("zed://file{path}{at}"),
-            Editor::VsCode => format!("vscode://file{path}{at}"),
-            Editor::Cursor => format!("cursor://file{path}{at}"),
-        }
-    }
-}
-
-/// A path as a URL's path: `/` kept, anything but unreserved characters escaped.
-fn url_path(path: &Path) -> String {
-    let mut out = String::new();
-    for b in path.to_string_lossy().bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 /// Links to the files a call names, for Cmd+click: paths relative to `base`

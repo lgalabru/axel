@@ -410,6 +410,20 @@ impl RowPaint {
     }
 }
 
+/// For an agent prose row, its header lines plus rich Markdown lines (carrying
+/// link URLs for OSC 8 in the stream). `None` for non-agent or non-text rows.
+pub(crate) fn agent_prose_rich(v: &ThreadView, i: usize, width: usize) -> Option<(Vec<Line<'static>>, Vec<Vec<super::markdown::Run>>)> {
+    let it = &v.data.items[i];
+    if matches!(it.kind, ItemKind::Error | ItemKind::Answer | ItemKind::UserMessage) {
+        return None;
+    }
+    let ItemBody::Text(t) = &it.body else { return None };
+    let base = Style::default();
+    let head = header_lines(&v.data.items, i, base, width, v.follows_hidden(i));
+    let body = super::markdown::md_rich_lines(&clean_text(t), width, base);
+    Some((head, body))
+}
+
 fn prose_row(v: &ThreadView, i: usize, width: usize, paint: RowPaint) -> Vec<Line<'static>> {
     let RowPaint { base, dim, .. } = paint;
     let items = &v.data.items;
