@@ -473,6 +473,63 @@ impl RevealLink {
     }
 }
 
+/// What a click on a file opens: `$EDITOR` (or `$VISUAL`), when it is an editor
+/// with a URL scheme that takes a line, else the file as `file://` (its default app).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Editor {
+    File,
+    Zed,
+    VsCode,
+    Cursor,
+}
+
+impl Editor {
+    pub fn from_env() -> Self {
+        let raw = std::env::var("EDITOR")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| std::env::var("VISUAL").ok())
+            .unwrap_or_default();
+        Self::named(&raw)
+    }
+
+    /// From an `$EDITOR` value (`zed --wait`, `/usr/local/bin/code -w`).
+    pub fn named(editor: &str) -> Self {
+        let exe = editor.split_whitespace().next().unwrap_or("");
+        match exe.rsplit('/').next().unwrap_or("") {
+            "zed" | "zeditor" => Editor::Zed,
+            "code" | "code-insiders" => Editor::VsCode,
+            "cursor" => Editor::Cursor,
+            _ => Editor::File,
+        }
+    }
+
+    /// The link to `path` (absolute), at `line` when the editor can go there.
+    pub fn url(self, path: &std::path::Path, line: Option<usize>) -> String {
+        let path = url_path(path);
+        let at = line.map(|l| format!(":{l}")).unwrap_or_default();
+        match self {
+            Editor::File => format!("file://{path}"),
+            Editor::Zed => format!("zed://file{path}{at}"),
+            Editor::VsCode => format!("vscode://file{path}{at}"),
+            Editor::Cursor => format!("cursor://file{path}{at}"),
+        }
+    }
+}
+
+/// A path as a URL's path: `/` kept, anything but unreserved characters escaped.
+pub fn url_path(path: &std::path::Path) -> String {
+    let mut out = String::new();
+    for b in path.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// `text` as a terminal hyperlink (OSC 8) to `url`.
 pub fn hyperlink(url: &str, text: &str) -> String {
     format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
@@ -490,7 +547,7 @@ fn pct_encode(s: &str) -> String {
     out
 }
 
-fn pct_decode(s: &str) -> Option<String> {
+pub(crate) fn pct_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
