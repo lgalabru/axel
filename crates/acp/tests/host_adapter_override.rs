@@ -88,6 +88,7 @@ fn host(harness: Harness, effort: Effort, agent_env: &[(&str, &str)]) -> Hosted 
         notices: Vec::new(),
         adapter_args: Vec::new(),
         reads_plan_limits: true,
+        background_quiet: None,
         mcp_servers: Vec::new(),
         session_meta: None,
         model: None,

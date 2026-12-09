@@ -2293,3 +2293,9 @@
   zh-Hans: "为什么不是今天？"
 "the header only shows":
   zh-Hans: "页头只用于展示"
+"working in the background":
+  zh-Hans: "正在后台工作"
+"· working in the background after turn {turn}":
+  zh-Hans: "· 第 {turn} 轮结束后仍在后台工作"
+"· background work after turn {turn} finished":
+  zh-Hans: "· 第 {turn} 轮之后的后台工作已完成"

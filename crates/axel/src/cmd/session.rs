@@ -331,6 +331,7 @@ fn host(session_id: &str, single_turn: bool, timeout_seconds: Option<u64>) -> Re
         notices,
         adapter_args: launch.args,
         reads_plan_limits: launch.reads_plan_limits,
+        background_quiet: None,
     };
     std::fs::create_dir_all(cfg.socket_path.parent().expect("socket_path joins onto the run directory"))?;
     std::fs::create_dir_all(cfg.log_path.parent().expect("log_path joins onto the logs directory"))?;

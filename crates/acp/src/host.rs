@@ -1,6 +1,6 @@
 //! The session host: one managed ACP session, end to end.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -89,6 +89,9 @@ pub struct HostConfig {
     /// Arguments added after the adapter's command line (Antigravity on a
     /// provider: `--gemini-dir`, its settings naming the provider).
     pub adapter_args: Vec<String>,
+    /// How long background work must be quiet to count as finished; `None`
+    /// is [`BACKGROUND_QUIET`].  Tests shorten it.
+    pub background_quiet: Option<std::time::Duration>,
     /// Whether to read the harness's own plan limits (`agy --print /usage`):
     /// not when a provider other than its own serves it, whose quota they
     /// are not.
@@ -787,6 +790,35 @@ const REPLY_MAX_CHARS: usize = 8000;
 /// session host, whatever harness it drives.
 const PROGRAM_STATUS_APP: &str = "axel";
 
+/// How long after the agent's last word, with none of its tool calls still
+/// running, work it went on with after its turn counts as finished.  A
+/// sub-agent between two steps is quiet for seconds; half a minute is past that.
+const BACKGROUND_QUIET: Duration = Duration::from_secs(30);
+/// The longest background work counts as running with no word at all: a
+/// tool call that never says it finished doesn't hold the session for good.
+const BACKGROUND_STALE: Duration = Duration::from_secs(30 * 60);
+/// How often background work is looked at for whether it finished.
+const BACKGROUND_CHECK: Duration = Duration::from_secs(1);
+/// The most background tool calls followed at once; past this, the quiet
+/// rule alone ends it.
+const BACKGROUND_TOOLS_MAX: usize = 256;
+
+/// Work the agent went on with after its turn ended: a sub-agent it
+/// started, a command it left running.  The session shows as working until
+/// it is over.
+struct Background {
+    last_at: Instant,
+    /// Its tool calls not yet completed or failed.
+    running: HashSet<String>,
+    /// What it said, as it streamed in (the first [`BACKGROUND_TEXT_MAX`]
+    /// bytes), for the "finished" it ends with.
+    said: String,
+}
+
+/// The most of what background work says that is kept: its first line is
+/// all that is shown.
+const BACKGROUND_TEXT_MAX: usize = 2048;
+
 struct Host<W: Write> {
     cfg: HostConfig,
     store: Store,
@@ -804,6 +836,8 @@ struct Host<W: Write> {
     turn_assistant_text: String,
     turn_tool_calls: i64,
     turn_files_edited: i64,
+    /// `Some` while the agent works on after its turn ended.
+    background: Option<Background>,
     /// The tree when this turn started (its `before` checkpoint), if the
     /// workspace is a git repository.
     turn_before: Option<checkpoint::Snapshot>,
@@ -881,6 +915,7 @@ impl<W: Write> Host<W> {
             turn_assistant_text: String::new(),
             turn_tool_calls: 0,
             turn_files_edited: 0,
+            background: None,
             turn_before: None,
             last_after: None,
             turn_authored: Vec::new(),
@@ -997,6 +1032,10 @@ impl<W: Write> Host<W> {
                         return reason;
                     }
                     self.start_queued(cx, &mut in_flight);
+                    // Events can come faster than the check below fires.
+                    if in_flight.is_none() {
+                        self.settle_background();
+                    }
                 }
                 res = async { in_flight.as_mut().expect("polled only while a prompt is in flight").await }, if in_flight.is_some() => {
                     in_flight = None;
@@ -1012,6 +1051,10 @@ impl<W: Write> Host<W> {
                         }
                     }
                     self.start_queued(cx, &mut in_flight);
+                }
+                // Background work is looked at once a second for whether it finished.
+                _ = tokio::time::sleep(BACKGROUND_CHECK), if self.background.is_some() => {
+                    self.settle_background();
                 }
                 _ = cx.incoming_closed() => {
                     if in_flight.is_some() {
@@ -1364,6 +1407,9 @@ impl<W: Write> Host<W> {
     fn handle_event(&mut self, cx: &ConnectionTo<Agent>, ev: Event, in_turn: bool) -> Action {
         match ev {
             Event::Update(n) => {
+                if !in_turn {
+                    self.note_background(&n.update);
+                }
                 if let Err(e) = self.on_update(n.update) {
                     self.store_failed(&e);
                 }
@@ -1898,8 +1944,10 @@ impl<W: Write> Host<W> {
         files: Vec<PathBuf>,
         from: Option<Sender>,
     ) -> PromptFuture {
-        // Text Claude was streaming on its own between turns ends here.
+        // Text Claude was streaming on its own between turns ends here, and
+        // so does following work it went on with: this turn takes over.
         self.finalize_text();
+        self.background = None;
         self.turn += 1;
         if let Some(hook) = &self.cfg.on_turn {
             // Turns count from 1 and never near u32::MAX in one session.
@@ -1961,6 +2009,80 @@ impl<W: Write> Host<W> {
 
     /// The session is working on `text`: its state, its status, and the
     /// pane's program status.
+    /// An update between turns: the agent is at work after its turn ended
+    /// (a sub-agent, a background command).  The first one shows the session
+    /// as working again; each one keeps it so.  Usage, plans and modes are
+    /// bookkeeping, not work.
+    fn note_background(&mut self, update: &acp::SessionUpdate) {
+        let (tool, finished, text) = match update {
+            acp::SessionUpdate::ToolCall(tc) => (Some(tc.tool_call_id.to_string()), is_finished(tc.status), None),
+            acp::SessionUpdate::ToolCallUpdate(upd) => (Some(upd.tool_call_id.to_string()), upd.fields.status.is_some_and(is_finished), None),
+            acp::SessionUpdate::AgentMessageChunk(chunk) => (None, false, Some(block_text(&chunk.content))),
+            acp::SessionUpdate::AgentThoughtChunk(_) => (None, false, None),
+            _ => return,
+        };
+        if self.background.is_none() {
+            self.background = Some(Background { last_at: Instant::now(), running: HashSet::new(), said: String::new() });
+            self.announce_background();
+        }
+        let background = self.background.as_mut().expect("set above");
+        background.last_at = Instant::now();
+        match tool {
+            Some(id) if finished => {
+                background.running.remove(&id);
+            }
+            Some(id) if background.running.len() < BACKGROUND_TOOLS_MAX => {
+                background.running.insert(id);
+            }
+            _ => {}
+        }
+        if let Some(text) = text {
+            // Streamed a few words at a time: kept whole, up to the limit.
+            let room = BACKGROUND_TEXT_MAX.saturating_sub(background.said.len());
+            background.said.extend(text.chars().scan(0, |used, c| {
+                *used += c.len_utf8();
+                (*used <= room).then_some(c)
+            }));
+        }
+    }
+
+    /// The session works again, after its turn: in the store and in Rex.
+    fn announce_background(&mut self) {
+        if let Err(e) = self.set_state(SessionState::Running) {
+            self.store_failed(&e);
+        }
+        let msg = t!("working in the background").to_string();
+        if let Err(e) = self.store.record_status(
+            &self.signer,
+            &self.cfg.session_id,
+            &StatusReport { state: StatusState::Working, title: Some(format!("turn {}", self.turn)), msg: Some(msg.clone()), ..Default::default() },
+        ) {
+            self.line(RED, "✖", &t!("status: {error}", error = e));
+        }
+        self.program_status(axel_rex::osc::State::Working, None, &msg);
+        self.dim(&t!("· working in the background after turn {turn}", turn = self.turn));
+    }
+
+    /// Background work that went quiet with nothing left running, or said
+    /// nothing for far too long, is over: the session is done again.
+    fn settle_background(&mut self) {
+        let Some(background) = &self.background else { return };
+        let quiet = background.last_at.elapsed();
+        let quiet_enough = self.cfg.background_quiet.unwrap_or(BACKGROUND_QUIET);
+        let is_over = (background.running.is_empty() && quiet >= quiet_enough) || quiet >= BACKGROUND_STALE;
+        if !is_over {
+            return;
+        }
+        let background = self.background.take().expect("checked above");
+        if let Err(e) = self.set_state(SessionState::Idle) {
+            self.store_failed(&e);
+        }
+        let head: String = background.said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(120).collect();
+        self.announce_turn_end(TurnOutcome::Finished, "end_turn", &head);
+        self.program_status(axel_rex::osc::State::Done, None, &head);
+        self.dim(&t!("· background work after turn {turn} finished", turn = self.turn));
+    }
+
     fn announce_turn_start(&mut self, text: &str) {
         if let Err(e) = self.set_state(SessionState::Running) {
             self.store_failed(&e);
@@ -2921,6 +3043,11 @@ fn enum_str<T: serde::Serialize>(v: &T) -> String {
         Ok(other) => other.to_string(),
         Err(_) => String::new(),
     }
+}
+
+/// Whether a tool call's status says it is over, one way or the other.
+fn is_finished(status: acp::ToolCallStatus) -> bool {
+    matches!(status, acp::ToolCallStatus::Completed | acp::ToolCallStatus::Failed)
 }
 
 fn tool_status(status: acp::ToolCallStatus) -> ItemStatus {

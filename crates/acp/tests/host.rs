@@ -96,6 +96,7 @@ fn fixture(mode: RuntimeMode, harness: Harness, initial_prompt: Option<&str>) ->
         notices: Vec::new(),
         adapter_args: Vec::new(),
         reads_plan_limits: true,
+        background_quiet: None,
         mcp_servers: Vec::new(),
         session_meta: None,
         model: None,
@@ -935,6 +936,26 @@ fn each_turn_starts_with_what_the_agent_missed_and_notes_wait_for_it() {
     assert!(log.contains(r"[nova replied]\nSecond finding: A2 needs the two-run form."), "{log}");
     assert_eq!(log.matches("Harmonic is ahead").count(), 1, "what it already saw isn't repeated: {log}");
     send_ok(&sock, Command::Stop);
+    host.join().unwrap().unwrap();
+}
+
+#[test]
+fn work_after_the_turn_shows_as_working_until_it_is_over() {
+    let mut f = fixture(RuntimeMode::Autopilot, fake_harness(), Some("background"));
+    f.cfg.background_quiet = Some(Duration::from_millis(400));
+    let host = spawn_host(&f);
+    let status = || f.store.status(&f.session_id).unwrap();
+    wait_until("the turn ended", Duration::from_secs(20), || f.store.turns(&f.thread_id).unwrap().len() == 1);
+    wait_until("working in the background", Duration::from_secs(10), || {
+        status().is_some_and(|st| st.state == axel_store::StatusState::Working && st.msg.as_deref() == Some("working in the background"))
+    });
+    // The sub-agent's tool call runs for 900 ms: the session isn't done meanwhile.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(status().unwrap().state, axel_store::StatusState::Working, "its tool call still runs");
+    wait_until("done once it is over", Duration::from_secs(10), || status().is_some_and(|st| st.state == axel_store::StatusState::Done));
+    assert_eq!(status().unwrap().msg.as_deref(), Some("The logs show two stuck channels."), "what it found, not the turn's first words");
+    assert!(f.pane.text().contains("state=working") && f.pane.text().matches("state=done").count() >= 2, "Rex heard done, working, then done");
+    send_ok(&f.cfg.socket_path, Command::Stop);
     host.join().unwrap().unwrap();
 }
 
