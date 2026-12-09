@@ -497,6 +497,12 @@ impl WidthWatch {
 struct Stream {
     /// Row keys already printed to scrollback.
     committed: HashSet<String>,
+    /// Where in the thread the last printed row ends: its last item's
+    /// (time, sequence, session), the order items come in.  A row not yet
+    /// printed that ends at or before it is one the thread's window reshaped
+    /// as it slid (a run of calls losing its first, under a new key), not
+    /// news: it is never printed again.
+    printed_through: Option<(i64, i64, String)>,
     /// Rows the live tail occupies right now (to erase before redrawing): a
     /// line wider than the pane wraps onto more than one.
     live_lines: usize,
@@ -549,6 +555,7 @@ impl Stream {
     /// Nothing is on screen any more (it was cleared): print it all next frame.
     fn forget(&mut self) {
         self.committed.clear();
+        self.printed_through = None;
         self.live_lines = 0;
         self.last_live.clear();
     }
@@ -625,10 +632,21 @@ impl Stream {
             if self.committed.contains(&key) {
                 continue;
             }
+            let end = last_item(row).map(|at| position(&items[at]));
+            if end.as_ref().is_some_and(|end| self.printed_through.as_ref().is_some_and(|through| end <= through)) {
+                // Already in scrollback under its old shape.
+                self.committed.insert(key);
+                continue;
+            }
             // Commit in order: once one row is still moving, the rest wait.
             if !blocked && is_settled(row, items, i + 1 == rows.len(), working) {
                 commit.extend(self.row_ansi(v, row, width));
                 self.committed.insert(key);
+                if let Some(end) = end
+                    && self.printed_through.as_ref().is_none_or(|through| end > *through)
+                {
+                    self.printed_through = Some(end);
+                }
             } else {
                 blocked = true;
                 live_rows.push(row);
@@ -741,6 +759,20 @@ fn screen_rows(line: &str, cols: usize) -> usize {
         }
     }
     width.div_ceil(cols.max(1)).max(1) + breaks
+}
+
+/// The last item a row shows, if it shows one.
+fn last_item(row: &Row) -> Option<usize> {
+    match row {
+        Row::Prose(i) | Row::Choice(i) | Row::Thought(i) | Row::Changes(i) | Row::Tool { idx: i, .. } => Some(*i),
+        Row::Fold(v) => v.last().copied(),
+        Row::Quiet { after, idxs } => idxs.last().copied().or(*after),
+    }
+}
+
+/// Where an item sits in the thread: the order `thread_items` reads them in.
+fn position(item: &ThreadItem) -> (i64, i64, String) {
+    (item.at_ms, item.seq, item.session_id.clone())
 }
 
 /// A row can go to scrollback once nothing in it will change: not the last row
@@ -1170,6 +1202,34 @@ mod tests {
             }
         }
         assert_eq!(to_ansi(&Line::styled("plain", Style::default().fg(Color::Reset).bg(Color::Reset))), "\x1b[39;49mplain\x1b[0m");
+    }
+
+    #[test]
+    fn a_window_sliding_into_a_printed_run_never_prints_it_again() {
+        // A thread larger than its window: the oldest run of calls loses its
+        // first call as new items arrive, and comes back under a new key.
+        let mut d = fixtures::data();
+        d.items.truncate(2);
+        for (n, at) in [(1, 3_000), (2, 3_100), (3, 3_200)] {
+            d.items.push(fixtures::tool(&format!("old{n}"), &format!("Old call {n}"), "read", at));
+        }
+        d.items.push(fixtures::item("m1", ItemKind::AssistantMessage, ItemBody::Text("Done with the old work.".into()), 4_000));
+        let mut v = ThreadView::new("T1", d.clone());
+        let mut s = Stream::default();
+        let first = plain(&s.frame(&v, 80, 40));
+        assert!(first.contains("Done with the old work."), "{first}");
+        // The window slid: the run starts at its second call now, and a new message came.
+        let mut slid = d.clone();
+        slid.items.retain(|it| it.id != "old1");
+        slid.items.push(fixtures::item("m2", ItemKind::AssistantMessage, ItemBody::Text("Fresh news.".into()), 5_000));
+        v.set_data(slid);
+        let next = plain(&s.frame(&v, 80, 40));
+        assert!(next.contains("Fresh news."), "{next}");
+        assert!(!next.contains("Old call") && !next.contains("calls"), "the old run isn't printed again: {next}");
+        // Forgotten (the pane was cleared): everything prints again, once.
+        s.forget();
+        let again = plain(&s.frame(&v, 80, 40));
+        assert!(again.contains("Done with the old work.") && again.contains("Fresh news."), "{again}");
     }
 
     #[test]
