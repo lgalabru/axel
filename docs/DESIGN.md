@@ -974,18 +974,26 @@ thread view (TUI, any pane) ──unix socket──▶ axel session host <id> �
 - **Questions**: Claude's `AskUserQuestion` is on. The Claude adapter asks each question
   as a `session/request_permission` whose options are the choices (ids `answer:<n>`, plus
   `answer:none` for "none of these"); the host never lets policy answer those, records a
-  `Question` item, and reports `blocked` + `kind=question`. The composer puts each new
-  question to you through Rex (`axel thread ask THREAD ITEM`, its own process): every
+  `Question` item, and reports `blocked` + `kind=question`. The session host puts each
+  question, and each permission policy leaves to you, to you through Rex as it parks it
+  (`axel thread ask THREAD ITEM`, its own process, run as the owner; the composer starts
+  one too for each question it sees, which covers hosts started before this): every
   connected Rex app, Mac and iPhone, shows it in the command palette and the first answer
-  wins. A single-choice question also takes typed text, which declines it and redirects
+  wins, whether or not a window shows the thread. One run at a time asks on a thread (an
+  advisory lock on `run/ask-THREAD.lock`); a run that finds the lock held leaves its item
+  to the holder, which takes the items parked after the one it asked, in thread order,
+  and looks once more after letting go. A permission is a pick of its options and takes
+  no typed text. A single-choice question also takes typed text, which declines it and redirects
   the agent as the composer's Enter does. A multi-select answer outside its bounds is
   asked again with the bounds in the title. When the question is answered elsewhere, Axel
   stops waiting and Rex closes the prompt everywhere. Rex asks only from a configuration
   file action, so Axel keeps `axel.lua` in Rex's config directory, required from a fenced
   block in `init.lua` (`axel rex setup [--remove]`; installed on first use and by `axel
-  setup`). When Rex can't reach anyone (no app, module refused) the question opens in a
-  floating, centered pane instead (`axel thread answer THREAD ITEM`), as it always does
-  with `AXEL_QUESTIONS=pane`: ↑↓ and Enter, or a digit, answers it; Esc leaves it to the
+  setup`). When Rex can't reach anyone (no app, module refused), a run the composer
+  started opens the question in a floating, centered pane instead (`axel thread answer
+  THREAD ITEM`); a run the host started has no window and leaves it to the thread's
+  composer. With `AXEL_QUESTIONS=pane` the host asks nothing and the composer always
+  opens the pane: ↑↓ and Enter, or a digit, answers it; Esc leaves it to the
   composer. The labels picked go back to
   Claude as the tool's `answers`. Multi-select questions show checkboxes: Space or
   digits toggle, Enter confirms the selected set. Decline clears other checks;

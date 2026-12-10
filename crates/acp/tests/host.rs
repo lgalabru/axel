@@ -91,6 +91,7 @@ fn fixture(mode: RuntimeMode, harness: Harness, initial_prompt: Option<&str>) ->
         resume_native_id: None,
         initial_from: None,
         reply_with: None,
+        ask_with: None,
         effort: None,
         on_turn: None,
         notices: Vec::new(),
@@ -1088,6 +1089,30 @@ fn a_turn_another_agent_started_returns_its_answer_to_that_agent() {
     wait_until("turn 3", Duration::from_secs(20), || f.store.turns(&f.thread_id).unwrap().len() == 3);
     std::thread::sleep(Duration::from_millis(200));
     assert!(!log.exists(), "an answer isn't answered");
+    send_ok(&sock, Command::Stop);
+    host.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_parked_permission_is_put_to_the_owner_through_rex_as_the_owner() {
+    let mut f = fixture(RuntimeMode::Supervised, fake_harness(), Some("hello"));
+    let (exe, log) = reply_recorder(f._dir.path());
+    f.cfg.ask_with = Some(exe);
+    f.cfg.env = vec![("AXEL_THREAD".into(), f.thread_id.clone()), ("AXEL_AGENT".into(), "PKatlas".into())];
+    let host = spawn_host(&f);
+    let sock = f.cfg.socket_path.clone();
+    wait_until("the ask started", Duration::from_secs(20), || std::fs::read_to_string(&log).is_ok_and(|l| l.ends_with('\n')));
+    let pending = f.store.pending_items(Some(&f.thread_id)).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].kind, ItemKind::Permission);
+    let called = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(called.lines().count(), 1, "one ask per parked item: {called}");
+    assert!(called.starts_with(&format!("thread|ask|{}|{}|", f.thread_id, pending[0].id)), "{called}");
+    // The answer is the owner's: the adapter's identity stays out of it.
+    assert!(!called.contains("PKatlas"), "{called}");
+    send_ok(&sock, Command::Answer { item_id: pending[0].id.clone(), option_id: "allow".into() });
+    wait_until("turn", Duration::from_secs(20), || f.store.turns(&f.thread_id).unwrap().len() == 1);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "an answered item isn't asked again");
     send_ok(&sock, Command::Stop);
     host.join().unwrap().unwrap();
 }

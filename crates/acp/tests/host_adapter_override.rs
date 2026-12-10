@@ -83,6 +83,7 @@ fn host(harness: Harness, effort: Effort, agent_env: &[(&str, &str)]) -> Hosted 
         resume_native_id: None,
         initial_from: None,
         reply_with: None,
+        ask_with: None,
         effort: Some(effort),
         on_turn: None,
         notices: Vec::new(),

@@ -317,6 +317,9 @@ fn host(session_id: &str, single_turn: bool, timeout_seconds: Option<u64>) -> Re
         initial_attachments,
         initial_from: prompt_sender(&ctx),
         reply_with: std::env::current_exe().ok(),
+        // Through Rex unless you keep questions in a pane (AXEL_QUESTIONS=pane),
+        // which the composer opens.
+        ask_with: super::ui::asks_through_rex().then(|| std::env::current_exe().ok()).flatten(),
         resume_native_id: session.harness_session_id.clone(),
         session_meta: meta,
         // The workspace profile's model wins over the agent's, as for pane sessions.

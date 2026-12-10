@@ -634,7 +634,8 @@ pub enum ThreadCommand {
     /// One question an agent asked, to answer (the floating pane the composer opens).
     #[command(hide = true)]
     Answer { thread: String, item: String },
-    /// One question an agent asked, put to you by every connected Rex app;
+    /// A question or permission an agent waits on, put to you by every
+    /// connected Rex app, then the ones parked after it; from a Rex terminal
     /// the answer pane opens instead when Rex can't reach anyone.
     #[command(hide = true)]
     Ask { thread: String, item: String },

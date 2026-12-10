@@ -678,44 +678,52 @@ impl Rex {
         str_field(&self.server_status()?, "server.status", "host_id")
     }
 
-    /// Put `pick` to the owner in every connected Rex app and wait for the
-    /// first answer. `should_stop` is checked every [`ASK_POLL_MS`]; when it
-    /// says yes, Axel stops waiting and Rex closes the prompt everywhere.
+    /// Put `pick` to the owner in every connected Rex app: [`ask`] on this
+    /// client's server.
     pub fn ask(&self, pick: &prompt::Pick, should_stop: &dyn Fn() -> bool) -> Result<prompt::Answer, Error> {
-        let request = prompt::action_args(pick);
-        let wait_seconds = pick.timeout_seconds + ASK_SLACK_SECONDS;
-        let mut cmd = Command::new(program());
-        cmd.args(["--timeout", &format!("{wait_seconds}s"), "api", "call", "client.action", &request.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        if let Some(server) = &self.env.server {
-            cmd.env("REX_SERVER", server);
-        }
-        let spawn_error = |source| Error::Spawn { program: program(), source };
-        let mut child = cmd.spawn().map_err(spawn_error)?;
-        let Some(out) = wait_or_stop(&mut child, std::time::Duration::from_secs(u64::from(wait_seconds)), should_stop).map_err(spawn_error)? else {
-            return Ok(prompt::Answer::Unanswered(prompt::Unanswered::Withdrawn));
-        };
-        let method = "client.action".to_string();
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            // Rex's wording: "the configuration file defines no action \"axel_ask\"".
-            if stderr.contains("defines no action") {
-                return Ok(prompt::Answer::Unanswered(prompt::Unanswered::NotInstalled));
-            }
-            return Err(Error::Rex { method, stderr });
-        }
-        let reply: Value = serde_json::from_slice(&out.stdout).map_err(|source| Error::Json { method: method.clone(), source })?;
-        let result = reply.get("result").ok_or(Error::Shape { method: method.clone(), field: "result" })?;
-        prompt::parse_result(result, pick).map_err(|why| Error::Rex { method, stderr: why })
+        ask(self.env.server.as_deref(), pick, should_stop)
     }
 }
 
-/// How long [`Rex::ask`] waits past the prompt's own timeout before it gives
+/// Put `pick` to the owner in every connected Rex app of `server` (`None`:
+/// the local one) and wait for the first answer. `should_stop` is checked
+/// every [`ASK_POLL_MS`]; when it says yes, Axel stops waiting and Rex
+/// closes the prompt everywhere. Needs no Rex terminal: an action runs as
+/// whichever app answers, so a session host can ask from outside any block.
+pub fn ask(server: Option<&str>, pick: &prompt::Pick, should_stop: &dyn Fn() -> bool) -> Result<prompt::Answer, Error> {
+    let request = prompt::action_args(pick);
+    let wait_seconds = pick.timeout_seconds + ASK_SLACK_SECONDS;
+    let mut cmd = Command::new(program());
+    cmd.args(["--timeout", &format!("{wait_seconds}s"), "api", "call", "client.action", &request.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(server) = server {
+        cmd.env("REX_SERVER", server);
+    }
+    let spawn_error = |source| Error::Spawn { program: program(), source };
+    let mut child = cmd.spawn().map_err(spawn_error)?;
+    let Some(out) = wait_or_stop(&mut child, std::time::Duration::from_secs(u64::from(wait_seconds)), should_stop).map_err(spawn_error)? else {
+        return Ok(prompt::Answer::Unanswered(prompt::Unanswered::Withdrawn));
+    };
+    let method = "client.action".to_string();
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        // Rex's wording: "the configuration file defines no action \"axel_ask\"".
+        if stderr.contains("defines no action") {
+            return Ok(prompt::Answer::Unanswered(prompt::Unanswered::NotInstalled));
+        }
+        return Err(Error::Rex { method, stderr });
+    }
+    let reply: Value = serde_json::from_slice(&out.stdout).map_err(|source| Error::Json { method: method.clone(), source })?;
+    let result = reply.get("result").ok_or(Error::Shape { method: method.clone(), field: "result" })?;
+    prompt::parse_result(result, pick).map_err(|why| Error::Rex { method, stderr: why })
+}
+
+/// How long [`ask`] waits past the prompt's own timeout before it gives
 /// up on Rex: the action's own 30 s budget, which prompt time doesn't count.
 const ASK_SLACK_SECONDS: u32 = 30;
-/// How often [`Rex::ask`] checks whether to stop waiting. A fifth of a second
+/// How often [`ask`] checks whether to stop waiting. A fifth of a second
 /// is quicker than a person notices and costs one closure call.
 const ASK_POLL_MS: u64 = 200;
 

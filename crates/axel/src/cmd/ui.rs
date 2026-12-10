@@ -1227,6 +1227,11 @@ fn question_surface() -> QuestionSurface {
     }
 }
 
+/// Whether agents' questions and permissions reach you through Rex.
+pub(super) fn asks_through_rex() -> bool {
+    question_surface() == QuestionSurface::Rex
+}
+
 /// Put a question an agent asked in front of you: through Rex, on every
 /// device, or in a floating pane over this window.
 fn open_question(rex: &axel_rex::Rex, thread_id: &str, item_id: &str) {
@@ -1251,15 +1256,21 @@ fn open_question(rex: &axel_rex::Rex, thread_id: &str, item_id: &str) {
     }
 }
 
-/// `axel thread ask`: put one question to you through Rex and send your
-/// answer to the agent; open the answer pane when Rex can't reach anyone.
+/// The most questions and permissions one `axel thread ask` puts to you, one
+/// after another. Each is a decision a person makes, so a run that reaches
+/// this is looping on a bug, not working through a real backlog.
+const ASKS_PER_RUN_MAX: u32 = 256;
+
+/// `axel thread ask`: put a question or permission to you through Rex, in
+/// every connected app, and send your answer to the agent; then the ones
+/// parked after it on the thread, one at a time. A session host starts it
+/// for each item it parks, the composer for each question; while one run
+/// holds the thread's lock, the others leave their item to it.
 pub fn run_ask(thread_id: &str, item_id: &str) -> Result<()> {
     let ctx = Ctx::open()?;
-    let rex = ctx.rex.as_ref().context(t!("questions through Rex need Rex"))?;
     if let Err(error) = ensure_rex_module(false) {
         eprintln!("axel: {error:#}");
-        open_question_pane(rex, thread_id, item_id);
-        return Ok(());
+        return ask_elsewhere(&ctx, thread_id, item_id, &format!("{error:#}"));
     }
     let cwd = std::env::current_dir().context(t!("reading the current directory"))?;
     let send = |session_id: &str, cmd: SendCommand| -> Result<SendReply> { send_to_session(&ctx, session_id, cmd) };
@@ -1268,14 +1279,75 @@ pub fn run_ask(thread_id: &str, item_id: &str) -> Result<()> {
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
     let open_directory = |thread: &str| super::directory::open(&ctx, thread);
     let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_inspector: None };
-    let ask = |pick: &axel_rex::prompt::Pick, stop: &dyn Fn() -> bool| rex.ask(pick, stop).map_err(anyhow::Error::from);
-    match axel_tui::run_rex_question(&deps, thread_id, item_id, &ask)? {
-        axel_tui::RexQuestion::Answered | axel_tui::RexQuestion::Left => Ok(()),
-        axel_tui::RexQuestion::Unreachable(why) => {
+    // A session host runs outside any Rex terminal: asking needs only the server.
+    let server = match &ctx.rex {
+        Some(rex) => rex.env().server.clone(),
+        None => std::env::var("REX_SERVER").ok().filter(|s| !s.trim().is_empty()),
+    };
+    let ask = |pick: &axel_rex::prompt::Pick, stop: &dyn Fn() -> bool| axel_rex::ask(server.as_deref(), pick, stop).map_err(anyhow::Error::from);
+    let mut current = item_id.to_string();
+    let mut asked = 0u32;
+    loop {
+        // Another run is asking on this thread: it takes this item after its own.
+        let Some(lock) = ask_lock(thread_id)? else { return Ok(()) };
+        loop {
+            asked += 1;
+            assert!(asked <= ASKS_PER_RUN_MAX, "asked {asked} times in one run: the next item never advances");
+            if let axel_tui::RexQuestion::Unreachable(why) = axel_tui::run_rex_question(&deps, thread_id, &current, &ask)? {
+                return ask_elsewhere(&ctx, thread_id, &current, &why);
+            }
+            match axel_tui::next_pending_choice(&deps, thread_id, &current)? {
+                Some(next) => current = next,
+                None => break,
+            }
+        }
+        drop(lock);
+        // An item parked between the last look and the unlock found the lock
+        // held and left it to this run: look once more now that it's free.
+        match axel_tui::next_pending_choice(&deps, thread_id, &current)? {
+            Some(next) => current = next,
+            None => return Ok(()),
+        }
+    }
+}
+
+/// Rex couldn't put `item_id` to anyone. From a Rex terminal (the composer
+/// asked), open the answer pane over it; from a session host there is no
+/// window to open it in, and the thread's composer shows the item anyway.
+fn ask_elsewhere(ctx: &Ctx, thread_id: &str, item_id: &str, why: &str) -> Result<()> {
+    match &ctx.rex {
+        Some(rex) => {
             eprintln!("axel: {}", t!("Rex couldn't ask ({why}); opening the answer pane", why = why));
             open_question_pane(rex, thread_id, item_id);
-            Ok(())
         }
+        None => eprintln!("axel: {}", t!("Rex couldn't ask ({why}); the thread still shows it", why = why)),
+    }
+    Ok(())
+}
+
+/// The lock that lets one `axel thread ask` at a time put a thread's items
+/// to you, so a busy thread raises one prompt, not a stack of them. An
+/// advisory lock on `run/ask-<thread>.lock`, which the OS drops if the
+/// holder dies. `None` while another run holds it.
+fn ask_lock(thread_id: &str) -> Result<Option<std::fs::File>> {
+    ask_lock_in(&crate::paths::home().join("run"), thread_id)
+}
+
+fn ask_lock_in(dir: &std::path::Path, thread_id: &str) -> Result<Option<std::fs::File>> {
+    assert!(!thread_id.is_empty() && !thread_id.contains(['/', '\\']), "a thread id is one path component: {thread_id:?}");
+    let context = || t!("taking the lock for questions on {thread}", thread = thread_id).to_string();
+    std::fs::create_dir_all(dir).with_context(context)?;
+    let path = dir.join(format!("ask-{thread_id}.lock"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(context)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(anyhow::Error::from(error).context(context())),
     }
 }
 
@@ -2106,5 +2178,32 @@ mod window_name_tests {
     fn an_unrecorded_window_keeps_todays_rule() {
         let w = "window:01a1acec-19d4-704a-b377-cae3ed3ac66d";
         assert!(label_renames_thread("renamed", w, "thread-a", "old title", None));
+    }
+}
+
+#[cfg(test)]
+mod ask_lock_tests {
+    use super::*;
+
+    #[test]
+    fn one_run_at_a_time_asks_on_a_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let held = ask_lock_in(&run, "thread-a").unwrap().expect("the first run takes the lock");
+        assert!(ask_lock_in(&run, "thread-a").unwrap().is_none(), "a second run leaves its item to the first");
+        assert!(ask_lock_in(&run, "thread-b").unwrap().is_some(), "another thread asks on its own");
+        drop(held);
+        // Other tests in this process spawn children; one forked while the
+        // lock was open shares it until it execs (flock locks follow the open
+        // file, and CLOEXEC only drops it at exec). Give that a moment.
+        const FREE_ATTEMPTS_MAX: u32 = 50;
+        let freed = (0..FREE_ATTEMPTS_MAX).any(|_| {
+            let taken = ask_lock_in(&run, "thread-a").unwrap().is_some();
+            if !taken {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            taken
+        });
+        assert!(freed, "a finished run frees the thread");
     }
 }

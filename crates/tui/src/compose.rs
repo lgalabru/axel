@@ -32,7 +32,8 @@ const RETRY_FIT: Duration = Duration::from_millis(400);
 /// the pane needs a different height (an approval card appears, the queue
 /// grows), so the host can move the split border; Rex sizes splits by ratio.
 /// `on_question(item_id)` is called once for each question an agent asks
-/// (an `AskUserQuestion` waiting for you), so it can be put in front of you.
+/// (an `AskUserQuestion` waiting for you), so it can be put in front of you;
+/// the session host already asks through Rex, and the two share one lock.
 /// `toggle_log(session_id)` shows or minimizes that session's log pane (^L).
 pub fn run_compose(deps: Deps, thread_id: &str, fit: &dyn Fn(u16, u16), on_question: &dyn Fn(&str), toggle_log: &dyn Fn(&str)) -> Result<()> {
     let owner_pk = glue::owner_pubkey(deps.keystore)?;

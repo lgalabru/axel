@@ -447,8 +447,9 @@ impl Rex {
     pub fn host_id(&self) -> Result<String, Error>;    // server.status
 }
 impl Rex {
-    pub fn ask(&self, pick: &prompt::Pick, should_stop: &dyn Fn() -> bool) -> Result<prompt::Answer, Error>;  // `rex api call client.action` running axel_ask; killing it closes the prompt
+    pub fn ask(&self, pick: &prompt::Pick, should_stop: &dyn Fn() -> bool) -> Result<prompt::Answer, Error>;  // ask() on this client's server
 }
+pub fn ask(server: Option<&str>, pick: &prompt::Pick, should_stop: &dyn Fn() -> bool) -> Result<prompt::Answer, Error>;  // `rex api call client.action` running axel_ask; needs no Rex terminal; killing it closes the prompt
 pub mod prompt {   // questions in every connected Rex app (rex.ui, API revision 17)
     pub const ACTION: &str = "axel_ask"; pub const MODULE_FILE: &str = "axel.lua"; pub const MODULE_SOURCE: &str;
     pub const ITEMS_MAX: usize = 2_000; pub const TIMEOUT_SECONDS_MAX: u32 = 3_600; pub const TITLE_CHARS_MAX: usize = 200;
@@ -555,7 +556,7 @@ its start.
 // Adapter resolution (overridable by env AXEL_ACP_<HARNESS>=<command line>)
 pub fn adapter_command(harness: &axel_store::Harness) -> Vec<String>;  // claude → [axel, "claude-acp"], codex → [axel, "codex-acp"], custom "goose" → ["goose","acp"], Custom(cmd) → split(cmd)
 
-pub struct HostConfig { pub session_id: String, pub thread_id: String, pub agent_pubkey: String, pub cwd: PathBuf, pub harness: Harness, pub runtime_mode: RuntimeMode, pub disallowed_tools: Vec<String>, pub log_path: PathBuf, pub socket_path: PathBuf, pub env: Vec<(String,String)>, pub initial_prompt: Option<String>, pub resume_native_id: Option<String>, pub effort: Option<axel_store::Effort>, pub on_turn: Option<TurnHook> /* told each turn number as it starts */, pub notices: Vec<String> /* Error items pushed on the thread once the host is up */, pub adapter_args: Vec<String> /* appended to the adapter command */, pub reads_plan_limits: bool /* false on a provider other than the harness's own */ }
+pub struct HostConfig { pub session_id: String, pub thread_id: String, pub agent_pubkey: String, pub cwd: PathBuf, pub harness: Harness, pub runtime_mode: RuntimeMode, pub disallowed_tools: Vec<String>, pub log_path: PathBuf, pub socket_path: PathBuf, pub env: Vec<(String,String)>, pub initial_prompt: Option<String>, pub resume_native_id: Option<String>, pub effort: Option<axel_store::Effort>, pub on_turn: Option<TurnHook> /* told each turn number as it starts */, pub notices: Vec<String> /* Error items pushed on the thread once the host is up */, pub ask_with: Option<PathBuf> /* axel binary: `thread ask THREAD ITEM` for each parked question or permission */, pub adapter_args: Vec<String> /* appended to the adapter command */, pub reads_plan_limits: bool /* false on a provider other than the harness's own */ }
 pub struct TurnHook(pub std::sync::Arc<dyn Fn(u32) + Send + Sync>);
 pub async fn run_host(cfg: HostConfig, store: axel_store::Store, signer: axel_identity::Keypair, out: impl std::io::Write + Send) -> anyhow::Result<()>;
 //   - spawns adapter, initialize (clientCapabilities fs read/write = true, terminal = false), session/new {cwd, mcpServers: []} (or session/load when resume_native_id and agent supports loadSession)
@@ -1101,8 +1102,9 @@ remain owner-only. Old plans without a caller retain owner-launched semantics.
 Codex `item/tool/requestUserInput` is translated to one ACP
 `session/request_permission` per question, with `answer:` option IDs.
 The host records pending question items even in Autopilot, notifies Rex,
-and emits OSC 7501 `state=blocked:kind=question`. The composer opens the
-existing Rex question prompt with a floating-pane fallback. Selected labels
+and emits OSC 7501 `state=blocked:kind=question`. The host starts the Rex
+question prompt (`HostConfig::ask_with`); the composer falls back to a
+floating pane. Selected labels
 are returned as `answers[question_id].answers`. Declining returns an empty
 answer list, with chat available for free text. Requests are limited to 16
 questions and 32 options per question; malformed requests get an RPC error.

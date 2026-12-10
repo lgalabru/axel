@@ -64,6 +64,11 @@ pub struct HostConfig {
     /// returning its answer to that agent (`axel send --reply`). `None`
     /// returns nothing.
     pub reply_with: Option<PathBuf>,
+    /// The `axel` binary that puts a parked question or permission to the
+    /// owner in every connected Rex app (`axel thread ask THREAD ITEM`), so a
+    /// blocked thread reaches them even when no window shows it. `None`
+    /// leaves it to the thread's composer.
+    pub ask_with: Option<PathBuf>,
     /// A native session id to `session/load` instead of `session/new`.
     pub resume_native_id: Option<String>,
     /// `_meta` sent with `session/new` / `session/load`.  For Claude this
@@ -2653,9 +2658,34 @@ impl<W: Write> Host<W> {
             },
         )?;
         let label = call.label();
+        self.ask_through_rex(&item.id);
         self.pending.insert(item.id, PendingPermission { reply, title: call.title, options, multiple });
         self.line(MAGENTA, "?", &t!("permission: {tool}", tool = label));
         Ok(())
+    }
+
+    /// Start `axel thread ask` for a parked item. It runs on its own, past
+    /// this host if need be: the prompt closes once the item is answered
+    /// anywhere, and an answer to an item this host no longer holds is
+    /// refused like any stale answer.
+    fn ask_through_rex(&mut self, item_id: &str) {
+        let Some(exe) = self.cfg.ask_with.clone() else { return };
+        debug_assert!(!item_id.is_empty() && !self.cfg.thread_id.is_empty());
+        // As the owner, with the host's environment: not the adapter's, which
+        // says who the agent is.
+        let spawned = std::process::Command::new(exe)
+            .args(["thread", "ask", &self.cfg.thread_id, item_id])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match spawned {
+            Ok(mut child) => {
+                // Reap it when it ends, so it never lingers as a zombie.
+                std::thread::spawn(move || child.wait());
+            }
+            Err(error) => self.line(DIM, "!", &t!("could not ask through Rex: {error}", error = error)),
+        }
     }
 
     fn answer(&mut self, item_id: &str, option_id: &str) -> Result<()> {

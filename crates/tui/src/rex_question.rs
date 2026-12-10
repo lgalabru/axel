@@ -1,10 +1,11 @@
-//! A question an agent asks, put to the owner by Rex instead of a pane.
+//! A question an agent asks, or a permission it waits for, put to the owner
+//! by Rex instead of a pane.
 //!
 //! Rex shows it in the command palette of every connected app (Mac, iPhone);
 //! the first answer wins ([`axel_rex::prompt`]). This module turns a pending
-//! question into a pick, waits, and sends the answer to the agent's host
-//! exactly as the answer pane would. When Rex can't reach anyone, the caller
-//! falls back to the pane.
+//! question or permission into a pick, waits, and sends the answer to the
+//! agent's host exactly as the composer would. When Rex can't reach anyone,
+//! the caller shows it another way.
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -50,8 +51,8 @@ pub enum RexQuestion {
     Unreachable(String),
 }
 
-/// Put question `item_id` of `thread_id` to the owner through `ask` (in
-/// production [`axel_rex::Rex::ask`]) and send the answer to its session.
+/// Put question or permission `item_id` of `thread_id` to the owner through
+/// `ask` (in production [`axel_rex::ask`]) and send the answer to its session.
 pub fn run_rex_question(
     deps: &Deps,
     thread_id: &str,
@@ -61,7 +62,7 @@ pub fn run_rex_question(
     let owner_pk = glue::owner_pubkey(deps.keystore)?;
     let load = || -> Result<Option<(ThreadItem, String)>> {
         let data = glue::load_thread(deps.store, &owner_pk, thread_id, now_secs())?;
-        let item = data.items.into_iter().find(|it| it.id == item_id && is_pending_question(it));
+        let item = data.items.into_iter().find(|it| it.id == item_id && is_pending_choice(it));
         Ok(item.map(|it| (it, data.title)))
     };
     let Some((item, thread_title)) = load()? else { return Ok(RexQuestion::Left) };
@@ -109,18 +110,34 @@ fn send(deps: &Deps, item: &ThreadItem, cmd: SendCommand) -> Result<RexQuestion>
     }
 }
 
-fn is_pending_question(item: &ThreadItem) -> bool {
-    item.kind == ItemKind::Question && item.status == Some(ItemStatus::Pending)
+/// A question or a permission still waiting for the owner.
+fn is_pending_choice(item: &ThreadItem) -> bool {
+    let is_choice = matches!(item.kind, ItemKind::Question | ItemKind::Permission);
+    is_choice && item.status == Some(ItemStatus::Pending)
 }
 
-/// The pick for a pending question; `None` for anything else. `note` is
-/// added to the title, as when an earlier answer chose too few or too many.
+/// The first question or permission still waiting on `thread_id` after item
+/// `after_item_id`, in thread order: the next one to put to the owner. All
+/// of them when `after_item_id` is no longer on the thread.
+pub fn next_pending_choice(deps: &Deps, thread_id: &str, after_item_id: &str) -> Result<Option<String>> {
+    let owner_pk = glue::owner_pubkey(deps.keystore)?;
+    let data = glue::load_thread(deps.store, &owner_pk, thread_id, now_secs())?;
+    let start = data.items.iter().position(|it| it.id == after_item_id).map_or(0, |at| at + 1);
+    Ok(data.items[start..].iter().find(|it| is_pending_choice(it)).map(|it| it.id.clone()))
+}
+
+/// The pick for a pending question or permission; `None` for anything else.
+/// `note` is added to the title, as when an earlier answer chose too few or
+/// too many.
 pub fn question_pick(item: &ThreadItem, thread_title: &str, note: Option<&str>) -> Option<Pick> {
     let ItemBody::Choice { prompt, options, multiple, .. } = &item.body else { return None };
     if options.is_empty() {
         return None;
     }
     let asker = item.agent.as_ref().map(|(name, _)| format!("@{name}")).unwrap_or_else(|| t!("an agent").to_string());
+    if item.kind == ItemKind::Permission {
+        return Some(permission_pick(&asker, prompt, options, thread_title));
+    }
     let mut title = format!("{asker} · {prompt}");
     if let Some(note) = note {
         title = format!("{title} ({note})");
@@ -131,6 +148,17 @@ pub fn question_pick(item: &ThreadItem, thread_title: &str, note: Option<&str>) 
         None => (Selection::Single { allow_other: true }, t!("Or type another answer · {thread}", thread = thread_title)),
     };
     Some(Pick { title, placeholder: Some(placeholder.to_string()), items, selection, timeout_seconds: TIMEOUT_SECONDS })
+}
+
+/// A permission: allow or reject, nothing typed. Typing would steer the
+/// agent while its tool call still waits, which the composer doesn't offer
+/// either.
+fn permission_pick(asker: &str, prompt: &str, options: &[ChoiceOption], thread_title: &str) -> Pick {
+    debug_assert!(!options.is_empty(), "a permission offers at least one option");
+    let title = t!("{asker} needs permission · {prompt}", asker = asker, prompt = prompt).to_string();
+    let items = options.iter().map(|o| Item { id: o.id.clone(), title: o.label.clone(), subtitle: None }).collect();
+    let placeholder = t!("Allow or reject · {thread}", thread = thread_title).to_string();
+    Pick { title, placeholder: Some(placeholder), items, selection: Selection::Single { allow_other: false }, timeout_seconds: TIMEOUT_SECONDS }
 }
 
 /// What to do with what Rex returned.
@@ -148,7 +176,7 @@ pub enum Reply {
 /// or typed text that declines the question and redirects the agent.
 pub fn reply_for(item: &ThreadItem, answer: &Answer) -> Reply {
     let ItemBody::Choice { options, multiple, .. } = &item.body else {
-        unreachable!("only questions are asked through Rex");
+        unreachable!("only questions and permissions are asked through Rex");
     };
     let answer_with = |option_id: String| Reply::Send(SendCommand::Answer { item_id: item.id.clone(), option_id });
     match answer {
@@ -171,6 +199,8 @@ pub fn reply_for(item: &ThreadItem, answer: &Answer) -> Reply {
             }
         },
         Answer::Text(text) if text.trim().is_empty() => Reply::Leave,
+        // A permission's pick takes no typed text; Rex should never send one.
+        Answer::Text(_) if item.kind == ItemKind::Permission => Reply::Leave,
         Answer::Text(text) => Reply::Send(SendCommand::Prompt { text: text.clone(), attachments: Vec::new(), steer: true }),
         Answer::Unanswered(Unanswered::Busy) => Reply::Busy,
         Answer::Unanswered(why) if why.is_unreachable() => Reply::Unreachable(format!("{why:?}")),
@@ -256,8 +286,24 @@ mod tests {
         store: axel_store::Store,
         keystore: axel_identity::Keystore,
         thread_id: String,
+        session_id: String,
         item_id: String,
         directory: std::path::PathBuf,
+    }
+
+    /// Park a permission to run `cargo test` after what the fixture holds.
+    fn park_permission(f: &Fixture) -> String {
+        let content = serde_json::json!({"title": "Bash", "kind": "execute", "raw_input": {"command": "cargo test"}, "options": [
+            {"option_id": "allow", "name": "Allow", "kind": "allow_once"},
+            {"option_id": "reject", "name": "Reject", "kind": "reject_once"}]});
+        let item = f.store
+            .push_item(&axel_store::NewItem {
+                session_id: f.session_id.clone(), thread_id: f.thread_id.clone(), turn: 1,
+                kind: axel_store::ItemKind::Permission, status: Some(axel_store::ItemStatus::Pending),
+                ref_id: None, content,
+            })
+            .unwrap();
+        item.id
     }
 
     fn fixture(name: &str) -> Fixture {
@@ -288,11 +334,16 @@ mod tests {
                 ref_id: None, content,
             })
             .unwrap();
-        Fixture { store, keystore, thread_id: thread.id, item_id: item.id, directory }
+        Fixture { store, keystore, thread_id: thread.id, session_id: session.id, item_id: item.id, directory }
     }
 
     /// Run the question with `ask`, recording what reaches the host.
     fn run(f: &Fixture, ask: &AskFn) -> (RexQuestion, Vec<SendCommand>) {
+        run_item(f, &f.item_id, ask)
+    }
+
+    /// Run item `item_id` with `ask`, recording what reaches the host.
+    fn run_item(f: &Fixture, item_id: &str, ask: &AskFn) -> (RexQuestion, Vec<SendCommand>) {
         let sent = std::cell::RefCell::new(Vec::new());
         let send = |_: &str, cmd: SendCommand| -> Result<SendReply> {
             sent.borrow_mut().push(cmd);
@@ -305,7 +356,7 @@ mod tests {
             send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None,
             fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: None, open_terminal: None, open_directory: None, open_inspector: None,
         };
-        let outcome = run_rex_question(&deps, &f.thread_id, &f.item_id, ask).unwrap();
+        let outcome = run_rex_question(&deps, &f.thread_id, item_id, ask).unwrap();
         (outcome, sent.into_inner())
     }
 
@@ -328,6 +379,52 @@ mod tests {
         assert_eq!(asked.get(), 2);
         let expected = SendCommand::Answer { item_id: f.item_id.clone(), option_id: r#"answer:multi:["answer:0","answer:1"]"#.into() };
         assert_eq!(sent, vec![expected]);
+        std::fs::remove_dir_all(&f.directory).unwrap();
+    }
+
+    #[test]
+    fn a_permission_is_a_pick_of_its_options_with_nothing_typed() {
+        let mut permission = question(None);
+        permission.kind = ItemKind::Permission;
+        let pick = question_pick(&permission, "Storage", None).unwrap();
+        assert_eq!(pick.title, "@nova needs permission · Which database?");
+        assert_eq!(pick.selection, Selection::Single { allow_other: false });
+        assert!(pick.placeholder.unwrap().contains("Storage"));
+        assert_eq!(answer_id(reply_for(&permission, &Answer::Ids(vec!["answer:1".into()]))), "answer:1");
+        // Typing would steer the agent while its tool call waits: never sent.
+        assert_eq!(reply_for(&permission, &Answer::Text("go ahead".into())), Reply::Leave);
+    }
+
+    #[test]
+    fn a_stored_permission_goes_through_rex_and_the_next_waits_its_turn() {
+        let f = fixture("permission");
+        let permission = park_permission(&f);
+        let next = |after: &str| {
+            let send = |_: &str, _: SendCommand| -> Result<SendReply> { Ok(SendReply::Ok) };
+            let summon = |_: &str, _: &str, _: &str, _: &[std::path::PathBuf]| -> Result<String> { anyhow::bail!("not in tests") };
+            let runtime_label = |_: &axel_store::Harness| String::new();
+            let deps = Deps {
+                store: &f.store, keystore: &f.keystore, cwd: f.directory.clone(), harnesses: vec![],
+                send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None,
+                fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: None, open_terminal: None, open_directory: None, open_inspector: None,
+            };
+            next_pending_choice(&deps, &f.thread_id, after).unwrap()
+        };
+        // In thread order: the question, then the permission parked after it.
+        assert_eq!(next(&f.item_id).as_deref(), Some(permission.as_str()));
+        assert_eq!(next(&permission), None);
+        assert_eq!(next("gone").as_deref(), Some(f.item_id.as_str()), "an unknown item starts from the top");
+        let ask = |pick: &Pick, _: &dyn Fn() -> bool| -> Result<Answer> {
+            assert_eq!(pick.selection, Selection::Single { allow_other: false });
+            assert!(pick.title.contains("needs permission · Bash"), "{}", pick.title);
+            Ok(Answer::Ids(vec!["allow".into()]))
+        };
+        let (outcome, sent) = run_item(&f, &permission, &ask);
+        assert_eq!(outcome, RexQuestion::Answered);
+        assert_eq!(sent, vec![SendCommand::Answer { item_id: permission.clone(), option_id: "allow".into() }]);
+        // Answered, it is no longer waiting: nothing comes after the question but it.
+        f.store.update_item(&permission, Some(axel_store::ItemStatus::Allowed), None).unwrap();
+        assert_eq!(next(&f.item_id), None);
         std::fs::remove_dir_all(&f.directory).unwrap();
     }
 
