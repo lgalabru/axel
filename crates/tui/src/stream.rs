@@ -616,6 +616,23 @@ impl Stream {
         lines
     }
 
+    /// Messages the agent hasn't read yet, oldest first, for the foot of the
+    /// live tail: one sent into a running turn waits for the agent's next
+    /// step (a long tool call holds it), one queued waits for the turn's end.
+    /// Shown from the moment they're sent, each with what it waits for; once
+    /// read, the message is an ordinary row in its place above.
+    fn unread_ansi(&self, v: &ThreadView, width: usize) -> Vec<String> {
+        let mut lines = Vec::new();
+        for i in v.queued() {
+            let it = &v.data.items[i];
+            debug_assert!(crate::thread::is_queued(it), "queued() lists only unread messages");
+            lines.extend(self.row_ansi(v, &Row::Prose(i), width));
+            let note = if it.steering { t!("↳ sent into the turn · read at its next step") } else { t!("⧗ queued for its next turn") };
+            lines.push(to_ansi(&Line::from(Span::styled(format!("  {note}"), theme::dim()))));
+        }
+        lines
+    }
+
     /// The bytes to write this tick: erase the old tail, print newly finished
     /// rows, draw the new tail.  Empty when nothing changed.
     fn frame(&mut self, v: &ThreadView, width: usize, height: usize) -> String {
@@ -653,6 +670,7 @@ impl Stream {
             }
         }
         let mut live: Vec<String> = live_rows.iter().flat_map(|r| self.row_ansi(v, r, width)).collect();
+        live.extend(self.unread_ansi(v, width));
         if working {
             let who = v.data.agents.iter().find(|a| a.2 == crate::model::StatusState::Working).map(|a| a.0.clone()).unwrap_or_else(|| t!("agent").into());
             let frame = SPINNER[self.tick % SPINNER.len()];
@@ -1230,6 +1248,36 @@ mod tests {
         s.forget();
         let again = plain(&s.frame(&v, 80, 40));
         assert!(again.contains("Done with the old work.") && again.contains("Fresh news."), "{again}");
+    }
+
+    #[test]
+    fn a_message_the_agent_has_not_read_shows_at_once_then_takes_its_place() {
+        let mut d = fixtures::data();
+        d.items.truncate(2);
+        let mut sent = fixtures::item("u2", ItemKind::UserMessage, ItemBody::Text("Open the PR too.".into()), 9_000);
+        sent.status = Some(ItemStatus::Pending);
+        sent.steering = true;
+        d.items.push(sent);
+        let mut v = ThreadView::new("T1", d.clone());
+        let mut s = Stream::default();
+        let first = plain(&s.frame(&v, 80, 40));
+        assert!(first.contains("Open the PR too."), "shown as soon as it is sent: {first}");
+        assert!(first.contains("read at its next step"), "{first}");
+        assert!(!s.committed.iter().any(|k| k == "u2"), "unread, it stays in the tail");
+        // Queued for the next turn instead: the note says so.
+        let mut queued = d.clone();
+        queued.items[2].steering = false;
+        v.set_data(queued);
+        let waiting = plain(&s.frame(&v, 80, 40));
+        assert!(waiting.contains("queued for its next turn") && !waiting.contains("read at its next step"), "{waiting}");
+        // Read: printed once in its place, the note gone from the tail.
+        let mut read = d.clone();
+        read.items[2].status = Some(ItemStatus::Completed);
+        v.set_data(read);
+        let then = plain(&s.frame(&v, 80, 40));
+        assert!(then.contains("Open the PR too.") && !then.contains("queued") && !then.contains("next step"), "{then}");
+        assert_eq!(s.live_lines, 0, "nothing left in the tail");
+        assert_eq!(s.frame(&v, 80, 40), "", "and printed only once");
     }
 
     #[test]

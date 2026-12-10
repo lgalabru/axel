@@ -1302,6 +1302,10 @@
   zh-Hans: "{a} 及另外 {n} 个"
 "no such session":
   zh-Hans: "没有这个会话"
+"↳ sent into the turn · read at its next step":
+  zh-Hans: "↳ 已发送到本轮 · 在下一步读取"
+"⧗ queued for its next turn":
+  zh-Hans: "⧗ 已排队，等待下一轮"
 "queued for its next turn":
   zh-Hans: "排队等待它的下一轮"
 "into the running turn":

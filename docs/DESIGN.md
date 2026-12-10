@@ -939,6 +939,12 @@ the turn's last step runs as a turn of its own, which the same prompt waits for.
 landed and says so (`_axel/unsteered`), and the host runs those next. Codex takes one with
 `turn/steer` against the active turn id, at once, so there is nothing to withdraw.
 
+Until the agent reads it, a message is a pending `UserMessage` (`steering` when it went into
+the turn). The composer lists it above the prompt, where ⌥↑ edits it, and the conversation
+shows it at the foot of its live tail from the moment it is sent, noting what it waits for:
+the agent's next step (a long tool call holds it there) or the next turn. Once read, it is an
+ordinary row in its place.
+
 Messages from other agents still wait for their own turn, so the answer goes back to the
 sender by itself. So does anything sent to an adapter without the capability. `Ctrl+S` still
 interrupts the turn and starts a new one with the message.
