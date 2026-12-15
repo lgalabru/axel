@@ -584,6 +584,22 @@ fn agent_registry() {
             .archived_at
             .is_some()
     );
+    assert!(
+        s.live_agent_by_name("atlas").unwrap().is_none(),
+        "an archived agent no longer holds its name"
+    );
+    let again = Keypair::generate();
+    s.insert_agent(&agent_spec("atlas", &again, None)).unwrap();
+    assert_eq!(
+        s.live_agent_by_name("atlas").unwrap().unwrap().pubkey,
+        pk(&again),
+        "the name goes to a new agent"
+    );
+    assert_eq!(
+        s.agent_by_name("atlas").unwrap().unwrap().pubkey,
+        pk(&again),
+        "and the name finds the live agent, not the archived one"
+    );
     assert!(matches!(s.touch_agent("ghost"), Err(Error::NotFound(_))));
 }
 

@@ -163,7 +163,7 @@ fn rename(ctx: &Ctx, agent: &Agent, new_name: &str) -> Result<()> {
     if new_name == agent.name {
         return Ok(());
     }
-    if ctx.store.agent_by_name(new_name)?.is_some() {
+    if ctx.store.live_agent_by_name(new_name)?.is_some() {
         bail!("{}", t!("an agent named {name} already exists", name = new_name));
     }
     ctx.store.rename_agent(&agent.pubkey, new_name)?;
@@ -266,7 +266,7 @@ pub fn create(
     runtime_mode: RuntimeMode,
 ) -> Result<Agent> {
     let name = valid_name(name)?;
-    if ctx.store.agent_by_name(name)?.is_some() {
+    if ctx.store.live_agent_by_name(name)?.is_some() {
         bail!("{}", t!("an agent named {name} already exists", name = name));
     }
     let kp = Keypair::generate();

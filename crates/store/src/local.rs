@@ -386,6 +386,17 @@ impl Store {
             .optional()?)
     }
 
+    pub fn live_agent_by_name(&self, name: &str) -> Result<Option<Agent>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{AGENT_SELECT} WHERE p.name = ?1 AND a.archived_at IS NULL AND p.archived_at IS NULL {AGENT_ORDER} LIMIT 1"),
+                [name],
+                row_agent,
+            )
+            .optional()?)
+    }
+
     /// The instance of the profile named `name` that runs on `device`.
     pub fn agent_on_device(&self, name: &str, device: &str) -> Result<Option<Agent>, Error> {
         Ok(self
