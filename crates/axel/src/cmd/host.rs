@@ -1974,7 +1974,7 @@ fn run_in_rex(spec: &axel_config::launch::LaunchSpec, cwd: &Path, label: &str) -
         .unwrap_or(false);
     let mut cmd = Command::new(&rex);
     if has_session {
-        cmd.args(["run", "-s", REX_SESSION, "--focus=false", "--shell=none", "--label", label]);
+        cmd.args(["run", "-s", REX_SESSION, "--focus=false", "--shell=none", "--label", label, "--json"]);
     } else {
         cmd.args(["new", REX_SESSION, "--window", label, "--shell=none"]);
     }
@@ -1982,7 +1982,15 @@ fn run_in_rex(spec: &axel_config::launch::LaunchSpec, cwd: &Path, label: &str) -
     if !out.status.success() {
         bail!("rex: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
+    if has_session && let Some(window) = created_window(&out.stdout) {
+        let _ = Command::new(&rex).args(["window", "rename", "-s", REX_SESSION, &window, label]).output();
+    }
     Ok(())
+}
+
+fn created_window(stdout: &[u8]) -> Option<String> {
+    let created: serde_json::Value = serde_json::from_slice(stdout).ok()?;
+    created.get("window_id")?.as_str().map(str::to_string)
 }
 
 /// Each job worktree of `thread_id`: its branch head, and a snapshot of its
@@ -2294,6 +2302,14 @@ mod tests {
         assert!(format!("{refused:#}").contains("another owner"), "{refused:#}");
         let missing = job_instance(&host, &instance_job(&thread_id, "p-unknown")).unwrap_err();
         assert!(format!("{missing:#}").contains("hasn't arrived"), "{missing:#}");
+    }
+
+    #[test]
+    fn the_window_a_rex_run_created_is_read_from_its_json() {
+        let out = br#"{"window_id":"window:01a2","block_ids":["block:01a2"]}"#;
+        assert_eq!(created_window(out).as_deref(), Some("window:01a2"));
+        assert_eq!(created_window(br#"{"block_ids":["block:01a2"]}"#), None);
+        assert_eq!(created_window(b""), None);
     }
 
     #[test]
