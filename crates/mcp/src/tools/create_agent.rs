@@ -110,7 +110,7 @@ pub fn run(params: Params, scope: &CallScope) -> Result<CallToolResult, rmcp::Er
 
     let existing = scope
         .store
-        .agent_by_name(name)
+        .live_agent_by_name(name)
         .map_err(|e| rmcp::ErrorData::internal_error(format!("store error: {e}"), None))?;
     if existing.is_some() {
         return Ok(super::tool_error(format!(

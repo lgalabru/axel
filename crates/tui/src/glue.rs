@@ -74,7 +74,7 @@ pub fn load_agents(store: &Store) -> Result<Vec<AgentRow>> {
 
 /// Generate a keypair, store it, attest it with the owner key and insert the agent row.
 pub fn create_agent(store: &Store, keystore: &Keystore, spec: &NewAgentSpec) -> Result<AgentRow> {
-    if store.agent_by_name(&spec.name).map_err(se)?.is_some() {
+    if store.live_agent_by_name(&spec.name).map_err(se)?.is_some() {
         return Err(anyhow!(t!("An agent named “{name}” already exists.", name = spec.name)));
     }
     let kp = Keypair::generate();
