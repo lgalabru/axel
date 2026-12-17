@@ -36,6 +36,44 @@ const RETRY_FIT: Duration = Duration::from_millis(400);
 /// the session host already asks through Rex, and the two share one lock.
 /// `toggle_log(session_id)` shows or minimizes that session's log pane (^L).
 pub fn run_compose(deps: Deps, thread_id: &str, fit: &dyn Fn(u16, u16), on_question: &dyn Fn(&str), toggle_log: &dyn Fn(&str)) -> Result<()> {
+    compose_thread(&deps, thread_id, fit, on_question, toggle_log, None).map(drop)
+}
+
+/// Why one thread's composer stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComposeEnd {
+    /// Esc on an empty composer, or Ctrl+C.
+    Quit,
+    /// The thread was settled, archived or deleted elsewhere.
+    Closed,
+    /// `switch` said another thread is to be shown.
+    Switched,
+}
+
+/// The composer of whichever thread `current` names, switching when it
+/// changes: the floor's composer pane (RFD 0011, "The floor"). Runs until the
+/// pane closes; between threads, and before the first, it asks the owner to
+/// pick one on the floor.
+pub fn run_compose_following(deps: Deps, current: &dyn Fn() -> Option<String>, on_question: &dyn Fn(&str)) -> Result<()> {
+    let mut skip: Option<String> = None;
+    loop {
+        let Some(thread) = crate::floor::wait_for_focus(current, skip.as_deref())? else { return Ok(()) };
+        let switch = |shown: &str| current().as_deref() != Some(shown);
+        let end = compose_thread(&deps, &thread, &|_, _| {}, on_question, &|_| {}, Some(&switch))?;
+        // After Esc or a closed thread, wait for another pick rather than
+        // reopening the same thread at once.
+        skip = (end != ComposeEnd::Switched).then_some(thread);
+    }
+}
+
+fn compose_thread(
+    deps: &Deps,
+    thread_id: &str,
+    fit: &dyn Fn(u16, u16),
+    on_question: &dyn Fn(&str),
+    toggle_log: &dyn Fn(&str),
+    switch: Option<&dyn Fn(&str) -> bool>,
+) -> Result<ComposeEnd> {
     let owner_pk = glue::owner_pubkey(deps.keystore)?;
     let data = glue::load_thread(deps.store, &owner_pk, thread_id, now_secs())?;
     let mut v = ThreadView::new(thread_id, data);
@@ -55,11 +93,11 @@ pub fn run_compose(deps: Deps, thread_id: &str, fit: &dyn Fn(u16, u16), on_quest
     let _ = execute!(stdout(), EnableBracketedPaste);
     // Tell Shift+Enter (a line break) apart from Enter (send).
     let keys = crate::util::enhance_keys();
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<ComposeEnd> {
         let mut last = Instant::now();
         // Keep the pane as tall as the composer wants (see `PaneFit`).
         let mut pane = PaneFit::default();
-        let mut watch = StateWatch::new(thread_state(&deps, thread_id));
+        let mut watch = StateWatch::new(thread_state(deps, thread_id));
         loop {
             while let Ok(hint) = updates.try_recv() { v.update_hint = hint; }
             let size = terminal.size()?;
@@ -75,11 +113,11 @@ pub fn run_compose(deps: Deps, thread_id: &str, fit: &dyn Fn(u16, u16), on_quest
                 match ev {
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
                         let action = v.handle_compose_key(key);
-                        match carry_out(&deps, thread_id, &mut v, action, toggle_log) {
+                        match carry_out(deps, thread_id, &mut v, action, toggle_log) {
                             Next::Wait => {}
                             // What was sent shows sooner.
                             Next::Refresh => last = Instant::now() - REFRESH,
-                            Next::Quit => return Ok(()),
+                            Next::Quit => return Ok(ComposeEnd::Quit),
                         }
                     }
                     Event::Paste(text) => v.handle_paste(&text),
@@ -97,8 +135,11 @@ pub fn run_compose(deps: Deps, thread_id: &str, fit: &dyn Fn(u16, u16), on_quest
                 }
                 // Settled (or archived, deleted) elsewhere, e.g. from the
                 // dashboard: the thread's window goes, as when you leave it.
-                if watch.closed(thread_state(&deps, thread_id)) {
-                    return Ok(());
+                if watch.closed(thread_state(deps, thread_id)) {
+                    return Ok(ComposeEnd::Closed);
+                }
+                if switch.is_some_and(|switched| switched(thread_id)) {
+                    return Ok(ComposeEnd::Switched);
                 }
                 last = Instant::now();
             }

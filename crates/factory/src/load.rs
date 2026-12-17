@@ -92,6 +92,7 @@ fn load_tree(root: &Path, tree: &Tree, diagnostics: &mut Diagnostics) -> Option<
         benchmark_suites: parsed.suites.iter().map(|s| s.value.name.0.clone()).collect(),
         webhooks: parsed.webhooks.iter().map(|w| w.name.clone()).collect(),
         limits: policy.limits,
+        autonomy: policy.autonomy,
     };
     assert_eq!(effective.worker(effective.foreman).role, WorkerRole::Foreman, "the foreman id names the foreman");
     assert!(

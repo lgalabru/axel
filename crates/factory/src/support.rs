@@ -60,7 +60,7 @@ pub const SUPPORT: &[SupportEntry] = &[
     entry("automations (schedule)", Support::Mapped, "Axel schedules"),
     entry("automations (event triggers)", Support::Note, "declared, not armed"),
     entry("webhooks, scorers, benchmarks", Support::Note, "validated, not run"),
-    entry("x-axel", Support::Enforced, "Axel's limits, mode, next chooser and spend allowance"),
+    entry("x-axel", Support::Enforced, "Axel's limits, autonomy, mode, next chooser and spend allowance"),
 ];
 
 /// Reports what this tree declares that Axel cannot honor or ignores.

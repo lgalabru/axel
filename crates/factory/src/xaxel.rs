@@ -62,6 +62,31 @@ pub(crate) struct FactoryPolicy {
     pub handle: Option<String>,
     #[serde(default)]
     pub limits: FactoryLimits,
+    #[serde(default)]
+    pub autonomy: Autonomy,
+}
+
+/// How far the foreman may go with follow-up work it finds while reading
+/// workers' reports (RFD 0011, "Foreman autonomy").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Autonomy {
+    /// It proposes follow-up work items; each starts only once the owner
+    /// accepts it.
+    #[default]
+    Propose,
+    /// It writes and dispatches follow-up work items itself, within the
+    /// factory's limits and allowance. Gates still stop for the owner.
+    Dispatch,
+}
+
+impl Autonomy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Autonomy::Propose => "propose",
+            Autonomy::Dispatch => "dispatch",
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

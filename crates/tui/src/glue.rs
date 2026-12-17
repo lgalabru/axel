@@ -337,6 +337,7 @@ fn thread_rows(
             state: live_state(s.live.as_ref(), &s.sessions_live),
             agents,
             projects,
+            repo_keys: s.projects.iter().filter_map(|p| p.repo_key.clone()).collect(),
             environments: s.environments.clone(),
             sessions_total: s.sessions_total,
             sessions_live: s.sessions_live.len(),

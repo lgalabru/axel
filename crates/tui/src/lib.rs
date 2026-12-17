@@ -18,6 +18,7 @@ pub use updates::start as start_update_check;
 pub mod dashboard;
 pub mod declutter;
 pub mod diff;
+pub mod floor;
 mod glue;
 pub mod inbox;
 pub mod inspect;
@@ -34,7 +35,7 @@ pub mod tools;
 pub mod util;
 pub mod view;
 
-pub use compose::{run_answer, run_compose};
+pub use compose::{run_answer, run_compose, run_compose_following};
 pub use rex_question::{AskFn, RexQuestion, next_pending_choice, run_rex_question};
 
 /// How tall the launcher's prompt pane should be.
@@ -45,7 +46,7 @@ pub enum PromptSize {
     /// The full launch form, which takes most of the layer.
     Form,
 }
-pub use stream::{RedirectInputFn, StreamInput, activity_text, run_stream};
+pub use stream::{RedirectInputFn, StreamInput, activity_text, run_stream, run_stream_following, to_ansi};
 pub use thread::{SendCommand, SendReply};
 pub use util::{relative_time, slugify};
 

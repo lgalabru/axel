@@ -550,6 +550,15 @@ fn diagnostics_are_bounded_and_a_dropped_error_still_fails() {
 }
 
 #[test]
+fn autonomy_defaults_to_propose_and_reads_dispatch() {
+    assert_eq!(Files::base().load().factory.unwrap().autonomy, Autonomy::Propose);
+    let dispatch = Files::base().edit("factory.yaml", "workerDefaults:", "x-axel:\n  autonomy: dispatch\nworkerDefaults:");
+    assert_eq!(dispatch.load().factory.unwrap().autonomy, Autonomy::Dispatch);
+    let unknown = Files::base().edit("factory.yaml", "workerDefaults:", "x-axel:\n  autonomy: whatever\nworkerDefaults:");
+    assert_code(&unknown, DiagnosticCode::XAxel);
+}
+
+#[test]
 fn x_axel_limits_are_bounded() {
     let zero = Files::base().edit("factory.yaml", "workerDefaults:", "x-axel:\n  limits:\n    startsMax: 0\nworkerDefaults:");
     assert_code(&zero, DiagnosticCode::XAxel);

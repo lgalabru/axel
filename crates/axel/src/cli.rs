@@ -526,6 +526,28 @@ pub enum FactoryCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Open the floor: the factory live, with the conversation and composer of
+    /// the thread you pick beside it (a Rex window of three panes).
+    Open {
+        /// The factory's directory (the one holding factory.yaml).
+        #[arg(default_value = ".")]
+        path: std::path::PathBuf,
+    },
+    /// The floor pane itself (what `open` runs in Rex).
+    #[command(hide = true)]
+    Floor {
+        path: std::path::PathBuf,
+        #[arg(long)]
+        focus: std::path::PathBuf,
+    },
+    /// One of the floor's right-hand panes, following its focus.
+    #[command(hide = true)]
+    Follow {
+        #[arg(value_enum)]
+        pane: crate::cmd::factory::FollowPane,
+        #[arg(long)]
+        focus: std::path::PathBuf,
+    },
 }
 
 #[derive(Subcommand, Debug)]

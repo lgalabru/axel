@@ -1406,3 +1406,29 @@ workers, 64 stages, scope depth 4, 16 edges and 8 gates a stage, 64
 automations, 256 diagnostics. Reading a tree at those bounds is at most
 512 MiB in the worst case but a real one is tens of files and kilobytes; the
 load is one pass, and its cost is the read.
+
+### The floor
+
+`axel factory open [PATH]` opens the floor of a factory (RFD 0011, "The
+floor"): inside Rex, a window of three panes, the floor on the left and the
+existing conversation and composer panes on the right, 48 columns wide. The
+floor writes the thread the owner picks to a focus file; the two panes follow
+it and switch in place. Outside Rex, the floor alone.
+
+The floor is surfpool's pattern: producer threads send `FloorEvent`s on a
+channel (the store read every 500 ms through the dashboard's loader; the
+factory loaded every second and sent when it changed), and the loop drains at
+most 64 a frame, draws, and polls keys for one 50 ms frame. A thread is the
+factory's when it works in one of the factory's repositories (agents are
+shared, so who is on a thread says nothing). It shows what waits on the owner
+in those threads, the ones where an agent is working or blocked (the quiet
+ones counted), each worker's live state, or "elsewhere" when its agent is on
+another factory's thread, and the blueprint. An
+edit that breaks the tree keeps the last good factory on screen with its error
+count. `n` starts a new ask: a thread in the chosen repository's checkout,
+handed to the foreman with the factory to follow, shown in the panes beside.
+Every ask is a record in the factory's ledger (`axel-line`): the floor
+lists them by what needs the owner first, tracks off-the-books threads with
+`t`, closes, reopens and drops with `c`, `r` and `x`, and lights the
+blueprint stages the asks are on. Each foreman session records its ask with
+the `ask_update` tool and reads every ask with `ask_list`. The work queue and run progress come with the runner.

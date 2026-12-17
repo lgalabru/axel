@@ -1230,7 +1230,7 @@ pub enum DiagnosticCode { … }                          // ALL; each with a fix
 pub struct EffectiveFactory { name, handle, description, source_version: SourceVersion, digest: Digest,
     repositories: Vec<Repository>, workers: Vec<Worker> /* sorted by name */, foreman: WorkerId,
     blueprint: Option<Blueprint>, automations: Vec<Automation>, runners, shared_skills, scorers,
-    benchmark_suites, webhooks: Vec<String>, limits: FactoryLimits }
+    benchmark_suites, webhooks: Vec<String>, limits: FactoryLimits, autonomy: Autonomy /* Propose | Dispatch */ }
 pub struct Worker { name, role: WorkerRole, description, harness: Harness, runner: Option<String>,
     secrets, mcp_servers, required_repos, skills: Vec<String>, mode: Option<Mode>, prompt: String }
 pub struct Harness { kind: Option<String> /* None: runtime default */, model, reasoning_level, secret: Option<String> }
@@ -1254,8 +1254,9 @@ renames, each a `warp_alpha_rename` note: upper-case `workerRole` lowered;
 under `x-warp`; scorer `selfImprovement` moved under `x-warp`; a missing scorer
 `name` taken from its directory; auth source `managedSecret` read as `secret`.
 
-`x-axel` is strict: `factory.yaml` `{ handle, limits: { workersActiveMax,
-startsMax, stageVisitsMax, transitionsMax, deadlineMinutes } }`, a worker
+`x-axel` is strict: `factory.yaml` `{ handle, autonomy: propose | dispatch
+(default propose), limits: { workersActiveMax, startsMax, stageVisitsMax,
+transitionsMax, deadlineMinutes } }`, a worker
 `{ mode }`, the blueprint `{ next }`, a stage `{ visitsMax, next }`, an
 automation `{ budgetUsd }`.
 
@@ -1268,3 +1269,110 @@ diagnostics: [Diagnostic], support: [SupportEntry] }`. Enum values are
 snake_case; `digest` is 64 hex digits; `source_version` is `"0.2.0"` or
 `"v1alpha1"`. The process exits with `exit_code`. `format` changes on any
 incompatible change to this shape.
+
+### The floor (axel-tui `floor`, `axel factory open`)
+
+```rust
+pub enum FloorEvent { Factory(Box<Loaded>), Store { data: Box<DashboardData>, now: i64 /* Unix s */ }, Failed(String) }
+pub enum FloorAction { Nothing, Focus(String /* thread id */), Ask { repo: String /* owner/name */, text: String }, Quit }
+pub struct FloorHost<'a> { pub focus: &'a dyn Fn(&str), pub ask: &'a dyn Fn(&str, &str) -> Result<String /* thread id */> }
+pub enum Row { Request(String), Work(String), Worker(String) }   // drawn in this order
+impl Floor {
+    pub fn new(root: PathBuf, focus: Option<String>) -> Floor;
+    pub fn apply(&mut self, event: FloorEvent);                  // keeps the last factory that loaded without error
+    pub fn handle_key(&mut self, key: KeyEvent) -> FloorAction;  // ↑↓/jk select, Enter focus, n new ask, q/Esc/Ctrl+C quit
+    // While an ask is typed: text keys edit, Tab cycles the factory's repositories, Enter sends (non-empty), Esc cancels.
+    // A thread is the factory's when a project's repo key ends in /owner/name of one of its repositories.
+    pub fn requests(&self) -> Vec<&RequestRow>;                  // pending, on the factory's threads
+    pub fn work(&self) -> Vec<&ThreadRow>;                       // working or blocked, then quiet ones updated within RECENT_SECS (24 h), newest first
+    pub fn quiet(&self) -> usize;                                // its other open threads, counted
+    pub fn ask_failed(&mut self, repo: &str, text: &str, error: String); // reopens the ask with its text; ask_error stays until Esc or a new ask
+    pub fn workers(&self) -> Vec<(&axel_factory::Worker, Presence)>;  // NoAgent | Elsewhere | Here(&DashAgentRow)
+}
+pub fn run(events: Receiver<FloorEvent>, floor: Floor, host: &FloorHost) -> Result<()>;   // an Ask's thread is focused; its error shows in the header
+pub fn wait_for_focus(current: &dyn Fn() -> Option<String>, skip: Option<&str>) -> Result<Option<String>>;
+pub mod producers { pub fn watch_store(open: OpenStore, events: Sender<FloorEvent>) -> JoinHandle<()>;
+                    pub fn watch_factory(root: PathBuf, events: Sender<FloorEvent>) -> JoinHandle<()>; }
+pub mod blueprint {
+    pub enum StageMark { Running, Waiting, Failed, Done }
+    pub fn lines(factory, blueprint, width, marks: &[(StageId, StageMark)], tick: u64) -> Vec<(Option<StageId> /* owning stage */, Line<'static>)>;
+    pub fn plain(&Line) -> String; pub fn fit(&str, usize) -> String; pub const SPINNER: [&str; 10];
+}
+impl Floor {
+    pub fn stage_marks(&self) -> Vec<(StageId, StageMark, String /* the stage's worker */)>; // from open asks; waiting > failed > running > done
+    pub fn failed(&self) -> Vec<&DashAgentRow>;
+    pub fn asks(&self) -> Vec<&Ask>;            // open asks: waiting, done, running, queued; by id within each
+    pub fn untracked(&self) -> Vec<&ThreadRow>; // factory threads no ask holds, live or touched within RECENT_SECS
+}
+// FloorEvent::Line(Box<axel_line::State>); FloorAction::Owner(axel_line::Command); Row::{Request, Ask(AskId), Untracked(thread), Worker}
+// Keys: c Close, r Reopen, x twice Drop (any other key disarms), t Create from an untracked thread (its title, its repository).
+// FloorHost.owner: &dyn Fn(&Command) -> Result<()>; a refusal shows in the header until the next key.
+// axel-tui root
+pub fn run_stream_following(store, owner_pk, current: &dyn Fn() -> Option<String>) -> Result<()>;
+pub fn run_compose_following(deps: Deps, current: &dyn Fn() -> Option<String>, on_question: &dyn Fn(&str)) -> Result<()>;
+```
+
+`axel factory open [PATH]`: inside Rex a new window labelled `floor · <dir>`
+running the hidden `axel factory floor PATH --focus FILE`, split right with
+`axel factory follow messages --focus FILE` (the left keeps all but 48
+columns), and that split below with `axel factory follow composer --focus
+FILE` (the conversation keeps 78 %). The focus file is
+`AXEL_HOME/floor/<dir>-<16 hex>/focus`, a thread id of at most 256 bytes of
+`[A-Za-z0-9_-]`, written to `focus.new` then renamed; anything else reads as
+no focus. Outside Rex, `open` runs the floor in the terminal.
+
+A new ask: the floor's host finds the most recently opened local project
+whose repo key ends in `/owner/name` (among the 512 most recent), records a
+thread there titled from the ask, and summons the factory's foreman on it
+with a first message naming the ask, the factory's path, and that it is to
+follow the blueprint and stop at every gate. No checkout known: the ask is
+refused with that reason.
+
+## axel-line (RFD 0011, "The assembly line")
+
+A factory's ledger of asks: a pure reducer and a SQLite journal. No store,
+network or model.
+
+```rust
+pub fn apply(state: &mut State, config: Option<&Config> /* None on replay */, actor: &Actor, command: &Command, at_ms: i64) -> Result<Receipt, Error>;
+pub fn ledger_path(home: &Path, factory: &str) -> PathBuf;     // home/line/<factory>/ledger.db
+impl Ledger {
+    pub fn open(path: &Path, config: &Config) -> Result<Ledger, Error>;   // owner side; records config
+    pub fn open_existing(path: &Path) -> Result<Ledger, Error>;           // tools; reads the recorded config
+    pub fn config(&self) -> &Config;
+    pub fn state(&mut self) -> Result<&State, Error>;                     // catches up with other writers
+    pub fn execute(&mut self, request_id: &str, actor: &Actor, command: &Command, at_ms: i64) -> Result<Receipt, Error>;
+}
+pub enum Actor { Owner, Foreman { thread: String } }
+pub enum AskStatus { Queued, Running, Waiting, Done, Closed /* terminal */, Dropped /* terminal */ }
+pub enum Command {
+    Create { text, repo, thread: Option<String> },        // owner
+    Stage { ask, stage, waiting: bool, note },            // foreman, from one of the ask's threads; not on a done ask
+    Finish { ask, summary },                              // foreman, from one of the ask's threads
+    Note { ask, text }, Attach { ask, thread },           // either; a foreman only from the ask's threads
+    Close { ask },                                        // owner; only a done ask
+    Drop { ask, reason },                                 // owner; any open ask
+    Reopen { ask, note },                                 // owner; only a done ask, back to queued
+}
+pub enum Receipt { Created(AskId), Updated(AskId) }
+pub struct Config { factory, foreman /* public key */, repositories: BTreeSet<String>, stages: BTreeSet<String> /* empty: any */ }
+pub enum Error { Refused(String), Corrupt(String), Database, Json, Io }
+```
+
+Bounds: `ASKS_MAX` 4096, `COMMANDS_MAX` 65 536, ask text 16 KiB, a note
+4 KiB, stage and repository names 128 bytes, thread ids and request keys 128
+bytes of `[A-Za-z0-9_-]` (threads), 16 threads an ask, 16 notes kept on an
+ask (the journal keeps all). A refused command changes nothing and is not
+journaled. A repeated request key with the same command returns the first
+receipt; with another command it is refused. Replay checks every receipt
+against the one recorded.
+
+### axel-mcp: `ask_list`, `ask_update`
+
+`ask_list { factory }` returns `{ yours, open: [View], recently_closed:
+[View] (10) }`; `ask_update { factory, ask, action: stage | wait | finish |
+note, stage?, note }` returns the ask's `View`. Both open
+`AXEL_HOME/line/<factory>/ledger.db` (the handle is `[A-Za-z0-9_-]`, at most
+64 bytes) and require `$AXEL_AGENT` to equal the ledger's foreman key;
+`ask_update` acts as `Foreman { thread: $AXEL_THREAD }`. Refusals come back
+as error results with the ledger's reason.

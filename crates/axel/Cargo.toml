@@ -26,6 +26,7 @@ axel-mcp.workspace = true
 keyring.workspace = true
 axel-proxy.workspace = true
 axel-factory.workspace = true
+axel-line.workspace = true
 tokio.workspace = true
 clap.workspace = true
 anyhow.workspace = true

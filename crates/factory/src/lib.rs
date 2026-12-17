@@ -33,7 +33,7 @@ pub use model::{
     WorkerRole,
 };
 pub use support::{SUPPORT, Support, SupportEntry};
-pub use xaxel::{FactoryLimits, Mode};
+pub use xaxel::{Autonomy, FactoryLimits, Mode};
 
 /// The only spec revision this crate reads natively.
 pub const SCHEMA_VERSION: &str = "0.2.0";

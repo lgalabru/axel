@@ -1,5 +1,6 @@
 //! MCP tool modules — one per tool, each with a `Params` struct and a `run()` function.
 
+pub mod asks;
 pub mod create_agent;
 pub mod get_agent;
 pub mod list_agents;

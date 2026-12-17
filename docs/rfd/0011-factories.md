@@ -281,6 +281,7 @@ drop a limit.
 # factory.yaml
 x-axel:
   handle: acme                 # letters, digits, - and _; at most 64 bytes (team name rule)
+  autonomy: propose            # or dispatch; see "Foreman autonomy"
   limits:
     workersActiveMax: 2        # concurrent sessions that are not waiting
     startsMax: 32              # sessions started over the whole run
@@ -577,41 +578,70 @@ There is one way to start a run. `axel thread new` gains no `--factory` flag.
 ### The floor: a display for running factories
 
 Asked for by the owner on 2026-12-17. Running factories is a different
-mindset from working in one thread, so it gets its own display, `axel floor`,
-one key away from the thread view and back. Both read the same store; the
-floor adds no record of its own.
+mindset from working in one thread: a high-level view of who is doing what,
+what waits on the owner, and what is ready to review. It gets its own
+display, built in step 1 as `axel factory open [PATH]`.
+
+**Three panes.** Inside Rex the floor is a window of three panes: the floor
+on the left, and on the right, 48 columns wide (about 350 px), the existing
+conversation pane above the existing composer pane. Picking a worker, a
+thread or a question on the floor points both at its thread; they are the
+same pane programs a thread window runs, in a mode that follows a focus file
+(`AXEL_HOME/floor/<factory>-<hash>/focus`, written whole then renamed) and
+reprint when it changes. Outside Rex, the floor alone.
 
 ```
-┌ FLOOR ── all factories ▾ ─────────────────────────────────── $14.20 today ┐
-│ NEEDS YOU (3)                                                             │
-│ ▸ ⏸ spec approval   sf · agent-gateway   spec PR #41                 2h   │
-│   ⏸ next step       scarce · solex       triage → spec | implement?  20m  │
-│   ⏸ merge decision  sf · ai-skills       PR #12 · CI ✓ · review ✓     5m  │
-├────────────────────────────────────────┬──────────────────────────────────┤
-│ READY TO REVIEW                        │ WORKING                          │
-│   ai-skills  PR #12  +184 −22          │ @implementer  sf · agent-gateway │
-│   axel       branch  +41 −3            │   implement · 14m · $0.80        │
-├────────────────────────────────────────┴──────────────────────────────────┤
-│ RUNS  sf: 3 active · 1 parked    NEXT  Mon 09:00 weekly-deps (sf)         │
-└───────────────────────────────────────────────────────────────────────────┘
- enter act   c chat   d diff   t open thread   f filter factory   p pause
+┌ ◆ solana-foundation  ✓ ready ─────────────────────┬ conversation (existing) ─┐
+│ NEEDS YOU  1                                      │ …                        │
+│ ▸ ? @implementer  keep the old flag?              │                          │
+│ QUEUE / WORK                                      │                          │
+│   ⠸ rate limiting        implementer              │                          │
+│ WORKERS                                           ├ composer (existing) ─────┤
+│   ★ foreman      · idle                  ▁▂█▄     │ > …                      │
+│     implementer  ⠸ working rate limiting ▃▅▇▆     │                          │
+│ BLUEPRINT (the check drawing; ◐ on running steps) │                          │
+└───────────────────────────────────────────────────┴──────────────────────────┘
 ```
 
-- **Needs you** is one queue across every factory, ordered by how long each
-  item has blocked work: gates, `next: owner` choices, merge decisions and
-  agents' questions (`Store::pending_requests` already lists the last kind).
-  `enter` answers in place; the answer is the same signed owner answer the
-  thread view would send.
-- **Ready to review** lists branches and PRs whose run passed its own review
-  stage; `d` opens the diff in the existing reader (ADR 0010).
-- **Working** shows each agent's stage, repository, elapsed time and spend,
-  from hook and ACP status.
-- **Runs and automations**: parked runs with their reason, next firings.
+**Live, in surfpool's pattern.** Producer threads send events on a channel:
+one reads the store every 500 ms, one loads the factory tree every second and
+sends it when its digest or diagnostics change, so the drawing follows edits
+to `factory.yaml` and an edit that breaks the tree keeps the last good
+version on screen. The loop drains at most 64 events a frame, draws, and
+polls keys for one 50 ms frame; it never waits on the store or the disk.
+Spinners advance with the frame. The state is a pure reducer, tested with
+scripted events.
+
+Sections, in step 1: what waits on the owner in the factory's threads, the
+threads where an agent is working or blocked (quiet ones counted), each
+worker with a live spinner, state, thread and spend spark, or "elsewhere"
+when its agent is busy on another factory's thread, and the blueprint. A
+thread is the factory's by its repositories: a worker is a shared agent
+(D3), so who is on a thread says nothing about which factory it serves. Later steps add the work queue (below), runs
+with progress against their allowance, and "ready to review" (branches and
+PRs whose run passed its own review stage; `d` opens the existing diff
+reader, ADR 0010). Answering a gate in place sends the same signed owner
+answer the thread view sends.
+
+#### The blueprint, live
+
+The blueprint lights the stages the open asks are on (see "The assembly
+line"): spinning while running, ⏸ waiting on the owner, ✗ when the ask's
+thread failed, ✓ done and not yet closed; the most urgent mark wins when
+several asks share a stage. Everything else stays dim.
+
+#### Starting work from the floor
+
+`n` on the floor starts a new ask: type it, Tab picks the factory's
+repository, Enter creates a thread in that repository's local checkout and
+hands it to the foreman, and the conversation panes switch to it. Until the
+runner exists, the foreman follows the blueprint because its first message
+tells it to (the factory's path, follow the blueprint, stop at gates); the
+runner will make the same key start a run. Built in floor step 1.
 
 #### Chatting with a worker
 
-`c` on any worker opens a chat pane on the floor, bound to that worker's
-session on its stage's child thread; `t` opens the full thread instead. The
+Picking a worker shows its conversation and composer beside the floor. The
 owner may talk to any worker directly, bypassing the foreman.
 
 The foreman must know, and must not answer. The mechanism exists for one
@@ -630,11 +660,118 @@ replies, marked as owner-to-worker exchanges it was not asked to answer.
   worker may propose that edge; only a declared edge, chosen as the stage's
   `next` setting says, or an owner command moves the run.
 
-Until the floor lands, phase 3 reuses the swarm panel for one run: one row per
-stage with its visit count and phase, the open gate, sessions, spend against
-the allowance, and its keys. The floor's inbox, working and automations
-sections need no runner and can ship in phase 2; its stage and review
-columns arrive with phase 3.
+### Foreman autonomy
+
+Ruled by the owner on 2026-12-17: a setting, `x-axel.autonomy` in
+`factory.yaml`. Reading workers' reports, the foreman finds follow-up work.
+
+- `propose` (default): it adds the follow-ups to the queue as proposals;
+  each starts only once the owner accepts it.
+- `dispatch`: it writes and starts follow-ups itself, as an operator who
+  says "you have my permission to write future handoffs and dispatches as
+  needed" would. Limits, the spend allowance and every gate still apply.
+
+The loader reads and shows it (built); the runner honours it (phase 3).
+
+### Runner requirements from a hand-run factory
+
+The owner shared the prompts Mitchell Hashimoto uses to run parallel
+handoffs by hand in Rex. They describe what the runner should do, so they
+are requirements for phase 3, not only prompt text:
+
+- One run per handoff, started in parallel when the queue allows, each in a
+  Rex tab of its own.
+- Beside each run, a pane showing the hunk diff of the run's worktree,
+  waiting for the worktree to exist.
+- Workers leave their changes unstaged; nothing is committed until the owner
+  approves the handoff (a gate before a commit step).
+- On approval: take the handoff report (written to a file), commit as the
+  handoff says, following the factory's commit skill, and close the run's
+  tab. No push.
+- Follow-ups go to the queue under the factory's autonomy setting.
+
+### Starter prompts
+
+Factories start from a small library of prompts in that style (plain
+instructions, "we want to avoid" lists, permission to find nothing, hard
+boundaries stated flatly, a report at the end): a `simplify` stage, an
+adversarial review stage, and `commit-style` and `commit-shaping` skills.
+The commit skill keeps the owner's Conventional Commits header and writes
+the body in plain words. `axel factory new` (phase 5) scaffolds them.
+
+### The assembly line: a ledger of asks
+
+Built on 2026-12-17, after asks felt lost: each lived only as a thread and
+a foreman session's memory, so no one could say where any of them stood.
+An ask is now a record that code keeps, in one ledger per factory
+(`crates/line`, `AXEL_HOME/line/<handle>/ledger.db`).
+
+- **The record.** Each ask has its number, the owner's words verbatim, its
+  repository, its status (queued, running, waiting, done, closed, dropped),
+  its stage, its threads and its recent notes.
+- **Who moves what, in a pure reducer.** The owner creates, closes, drops
+  and reopens. The foreman moves an ask through stages and reports it done,
+  and a foreman session may move only the ask its own thread belongs to.
+  Only a done ask closes or reopens; a closed or dropped ask accepts
+  nothing; a thread belongs to one ask; every text and count is bounded. A
+  refused command changes nothing.
+- **One foreman, many sessions, one ledger.** `send` reaches only agents on
+  the caller's thread, so each ask keeps its own thread and foreman session;
+  the ledger is what makes them one foreman. Every session reads every ask
+  with `ask_list` and records its own with `ask_update`, which check that
+  the caller is the factory's foreman (its public key, recorded by the owner
+  when the floor opens).
+- **The journal.** Commands are journaled with request keys in SQLite, as
+  `axel-swarm` does: an immediate transaction, catch-up with other writers,
+  apply, commit. Replay re-applies each command and checks its receipt
+  against the one recorded at acceptance, so a tampered journal is reported.
+  Replay does not re-check the factory's stages and repositories, so a
+  renamed stage does not make an old journal unreadable.
+- **On the floor.** ASKS lists every open ask by what needs the owner first
+  (waiting, done, running, queued); `c` closes, `r` reopens, `x` twice
+  drops. NOT TRACKED lists the factory's threads no ask accounts for, and
+  `t` tracks one. A new ask from `n` is recorded before the foreman is
+  summoned, and its kickoff names its number and the tools.
+
+Not yet: dependencies between asks (the DAG below) and a controller that
+starts them; the foreman still routes by its kickoff.
+
+### The work queue: a DAG of work items
+
+Asked for by the owner on 2026-12-17. Two graphs, kept apart:
+
+| | Blueprint | Work queue |
+|---|---|---|
+| Nodes | stages | work items ("rate limiting", "fix CVE-2291") |
+| Edges | what comes next | B cannot start before A is done |
+| Cycles | allowed (revision loops) | never |
+| Scope | inside one run | across the factory |
+
+Each work item, once started, is one blueprint run; the queue decides what
+starts and in what order. It reuses `axel-swarm`'s task model, where a task
+may depend only on tasks that already exist, so the graph is acyclic by
+construction (RFD 0002 proposed the same graph).
+
+The foreman proposes, code disposes. The foreman (a model) does the
+dependency analysis and records items through a typed tool,
+`queue_add { title, after: [items], touches: [paths] }`. Code refuses a
+dependency on an item that does not exist, never runs two items whose
+`touches` overlap at once (the foreman's "never two workers on one branch",
+enforced), and orders the queue: ready items first, by priority then age;
+blocked items say what they wait on. The owner may reorder and add or remove
+dependencies, each signed as theirs; an agent's change is a proposal until
+the owner or code accepts it.
+
+```
+QUEUE
+  ▸ ● rate-limiting        running · implement            $1.20/5
+    ◌ config-refactor      ready                          ↑ unblocks 2
+    ⧗ quote-cache          waits on config-refactor
+    ⊘ fix-cve-2291         touches src/quote.rs (rate-limiting)
+```
+
+The queue needs the runner to start items (phase 3); the floor can show the
+foreman's proposed plan before that.
 
 ### Where the code goes
 
@@ -647,7 +784,7 @@ columns arrive with phase 3.
 | `axel-mcp` | `stage_report`, `stage_gate`, `stage_transition`, offered to run sessions only |
 | `axel-acp` | catch-up that spans a run's threads, so the foreman reads owner-to-worker exchanges without being prompted |
 | `axel` (bin) | `cmd/factory/`: check, discovery, sync, adopt, plan/apply, the run controller, the panel; worktrees placed per factory; launch applies the thread's factory settings and installs only that team's skills |
-| `axel-tui` | the floor (inbox, review, working, runs, chat pane); the run panel; the ownership line in team views |
+| `axel-tui` | the floor (`floor::{Floor, FloorEvent, run, producers}`, step 1 built), the blueprint drawing shared with `check`, following modes of the conversation and composer panes; later the queue and run columns |
 
 ## Delivery plan and acceptance gates
 
@@ -706,6 +843,7 @@ All six were ruled by the owner on 2026-12-17.
 | ~~Agent skill over team skill?~~ | Answered 2026-12-17: no. `install_skills` lets a team skill win over a project or global one (`launch.rs`), and a profile holds skill names, not sources. D6 needs project over factory and the spec needs worker over factory, so the order changes in phase 2. |
 | ~~Skill directories on another device~~ | Answered 2026-12-17 by the layout: a machine with a factory repository has the factory checkout around it. |
 | ~~Embed the effective factory in the record?~~ | No longer needed: the tree is on disk wherever its repositories are. The record carries the digest only. |
+| A factory relies on the owner's global skills (TigerStyle's `coding-style`, `conventional-commits`) without carrying them, so it is not self-contained. Copying them would give each fact two homes. | In phase 2, let a factory name a skill by source, as `AXEL.md` does or as a git source pinned by commit, and record it in the factory's digest. |
 | How much to reserve per child start, and what to charge when usage is missing | Reuse the swarm rule (equal share, missing usage charges the reservation) for the first real run and record the overshoot. |
 | Does a gate that waits overnight consume the deadline? | Count the owner's wait from the first real runs; if gates dominate, make the deadline cover active time only. |
 | How do shared components carry several versions (tags, history, a registry)? Their files use `agent.md` and `agentType`, not the open spec's `worker.md`. | Read `factory-components`' maintaining guide and catalog before scoping phase 5. |
@@ -764,6 +902,35 @@ nothing is spelled twice; settled in `CONTRACTS.md` in phase 2.
   stop and revisit ADR 0013 instead of forking it.
 
 ## What we learned
+
+- 2026-12-17 (assembly line, opus): A single foreman session cannot run
+  several asks: `send` reaches only agents on the caller's thread and
+  replies come back there. So "one foreman" is one agent whose sessions
+  share a ledger, not one session. The ledger also replaced reading stages
+  out of handoff prompts: the floor now lights stages from recorded state.
+
+- 2026-12-17 (floor, opus): Asks went missing in two ways. A failed ask's
+  error was cleared by the next store refresh and its text dropped, so it
+  vanished; it now reopens with its text and the reason until dismissed. A
+  finished ask counted as quiet and left the list; asks that went quiet in
+  the last day now stay listed. And each ask is its own thread with its own
+  foreman session, so a foreman knows only its ask: the owner expected one
+  foreman holding all of them. That is the work queue's job (one queue, one
+  controller), and the strongest reason to build it next.
+
+- 2026-12-17 (floor, opus): The first floor took a thread to be the
+  factory's when one of its workers was on it. With shared agents that
+  matched all 69 of the owner's open threads. Threads now belong by
+  repository, and only the ones with an agent working or blocked are listed;
+  on the owner's store that is the handful of live machine-trading and luthor
+  threads out of about 25 open ones.
+
+- 2026-12-17 (floor step 1, opus): The floor reuses the conversation and
+  composer panes rather than drawing its own chat. Restarting them as child
+  processes would have run their hang-up handlers, which undock the thread
+  window, so both gained a mode that follows a focus file in-process and
+  reprints on change. The store is read through the dashboard's own loader,
+  so the floor and the dashboard agree on states and sparks.
 
 - 2026-12-17 (phase 1, opus): `axel-factory` and `axel factory check` are
   built. Parsing to a `serde_norway::Value` first refuses duplicate keys at

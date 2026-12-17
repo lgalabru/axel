@@ -13,6 +13,8 @@ axel-store.workspace = true
 axel-identity.workspace = true
 axel-inbox.workspace = true
 axel-config.workspace = true
+axel-factory.workspace = true
+axel-line.workspace = true
 ratatui.workspace = true
 unicode-width = "0.2"
 crossterm.workspace = true
@@ -22,3 +24,6 @@ dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 terminal-colorsaurus = "1.0.3"
+
+[dev-dependencies]
+tempfile.workspace = true

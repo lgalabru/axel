@@ -106,6 +106,27 @@ impl AxelMcp {
     }
 
     #[tool(
+        description = "For a factory's foreman: every ask in the factory's ledger, open ones first, with its status, \
+            stage, repository, threads and last note, and which one is on your thread. Answer \"where is my request\" \
+            from this, never from memory: every session of the foreman shares this ledger."
+    )]
+    fn ask_list(&self, Parameters(params): Parameters<tools::asks::ListParams>) -> Result<CallToolResult, rmcp::ErrorData> {
+        let (home, agent, thread) = asks_env();
+        tools::asks::list(params, &tools::asks::Caller { home: &home, agent: agent.as_deref(), thread: thread.as_deref(), now_ms: now_ms() })
+    }
+
+    #[tool(
+        description = "For a factory's foreman: record where your ask stands, at every step. action stage when you \
+            hand a stage to a worker, wait when it waits on the owner (a gate or a question), finish when it is done \
+            (note: what was delivered), note for anything else worth keeping. You may move only the ask on your own \
+            thread; the ledger refuses anything else and says why."
+    )]
+    fn ask_update(&self, Parameters(params): Parameters<tools::asks::UpdateParams>) -> Result<CallToolResult, rmcp::ErrorData> {
+        let (home, agent, thread) = asks_env();
+        tools::asks::update(params, &tools::asks::Caller { home: &home, agent: agent.as_deref(), thread: thread.as_deref(), now_ms: now_ms() })
+    }
+
+    #[tool(
         description = "Read the newest messages addressed to you: notes other agents left while you ran in a pane \
             or were offline. Messages marked handled: true already reached you as prompts or notes on their thread: \
             they're history, not requests; don't act on them again."
@@ -166,6 +187,18 @@ impl ServerHandler for AxelMcp {
             )
             .with_instructions(INSTRUCTIONS)
     }
+}
+
+/// What the ledger tools learn from this server's environment: Axel's home,
+/// the calling agent's public key and its thread (set at launch).
+fn asks_env() -> (std::path::PathBuf, Option<String>, Option<String>) {
+    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    (tools::asks::axel_home(), var("AXEL_AGENT"), var("AXEL_THREAD"))
+}
+
+fn now_ms() -> i64 {
+    // A clock before 1970 is a broken machine; the ledger then records 0.
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 #[cfg(test)]

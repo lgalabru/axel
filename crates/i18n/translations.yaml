@@ -2468,3 +2468,90 @@
   zh-Hans: "{subject}：Axel 暂时无法强制执行任何 hook 格式，因此规范要求拒绝它"
 "{subject}: Axel cannot restrict egress":
   zh-Hans: "{subject}：Axel 无法限制出站网络访问"
+# The floor (`axel factory open`): floor 车间.
+"BLUEPRINT":
+  zh-Hans: "蓝图"
+"NEEDS YOU":
+  zh-Hans: "等你处理"
+"WORKERS":
+  zh-Hans: "工作者"
+"Pick a worker or a thread on the floor to follow its conversation here.":
+  zh-Hans: "在车间里选一个工作者或话题，在这里跟随它的对话。"
+"Pick a worker or a thread on the floor to write to it here.":
+  zh-Hans: "在车间里选一个工作者或话题，在这里给它写消息。"
+"Rex opened no pane for the floor":
+  zh-Hans: "Rex 没有为车间打开窗格"
+"composer":
+  zh-Hans: "输入框"
+"conversation":
+  zh-Hans: "对话"
+"finding the axel binary":
+  zh-Hans: "查找 axel 程序"
+"floor · {name}":
+  zh-Hans: "车间 · {name}"
+"loading the factory…":
+  zh-Hans: "正在加载工厂…"
+"no agent of this name yet":
+  zh-Hans: "还没有同名的智能体"
+"no factory directory at {path}":
+  zh-Hans: "{path} 处没有工厂目录"
+"the factory has errors: run axel factory check":
+  zh-Hans: "工厂有错误：请运行 axel factory check"
+"{n} errors: showing the last good version":
+  zh-Hans: "{n} 个错误：显示上一个有效版本"
+"{n} unsupported":
+  zh-Hans: "{n} 项不支持"
+"{n} waiting on you":
+  zh-Hans: "{n} 项等你处理"
+"the foreman proposes follow-ups":
+  zh-Hans: "领班提议后续工作"
+"the foreman dispatches follow-ups":
+  zh-Hans: "领班直接派发后续工作"
+"{n} quiet":
+  zh-Hans: "{n} 个闲置"
+"+{n} more":
+  zh-Hans: "另有 {n} 个"
+"elsewhere":
+  zh-Hans: "在别处"
+"all quiet":
+  zh-Hans: "一切安静"
+"no stage reported yet":
+  zh-Hans: "还没有报告阶段"
+"NEW ASK":
+  zh-Hans: "新需求"
+"tab repository · enter hand it to the foreman · esc cancel":
+  zh-Hans: "Tab 切换仓库 · Enter 交给领班 · Esc 取消"
+"no local checkout of {repo} known to Axel: open a thread in it once":
+  zh-Hans: "Axel 不知道 {repo} 的本地检出：先在那里打开一个话题"
+"could not start the ask: {error}":
+  zh-Hans: "无法开始这个需求：{error}"
+"ASKS":
+  zh-Hans: "需求"
+"NOT TRACKED":
+  zh-Hans: "未跟踪"
+"c close · r reopen · x drop":
+  zh-Hans: "c 关闭 · r 重新打开 · x 放弃"
+"n new ask · ↑↓ select · enter show in the panes · c close · r reopen · x drop · t track · q quit":
+  zh-Hans: "n 新需求 · ↑↓ 选择 · Enter 在窗格中显示 · c 关闭 · r 重新打开 · x 放弃 · t 跟踪 · q 退出"
+"no agent named {name}: create it with axel agent new":
+  zh-Hans: "没有名为 {name} 的智能体：用 axel agent new 创建它"
+"queued":
+  zh-Hans: "排队中"
+"ready for you":
+  zh-Hans: "等你查看"
+"t track":
+  zh-Hans: "t 跟踪"
+"the factory's ledger is not open":
+  zh-Hans: "工厂的需求账本没有打开"
+"waiting on you":
+  zh-Hans: "等你处理"
+"x again to drop":
+  zh-Hans: "再按 x 放弃"
+"x drop":
+  zh-Hans: "x 放弃"
+"{n} closed":
+  zh-Hans: "{n} 个已关闭"
+"{n} ready for you":
+  zh-Hans: "{n} 个等你查看"
+"{n} running":
+  zh-Hans: "{n} 个进行中"

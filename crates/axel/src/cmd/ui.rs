@@ -1047,19 +1047,6 @@ pub fn run_compose(thread_id: &str) -> Result<()> {
     super::resume::come_back_as(&["thread", "compose", thread_id], std::env::current_dir().ok().as_deref());
     // Rex's palette reaches this thread through the composer's own connection.
     super::rex_link::spawn(thread_id.to_string());
-    let cwd = std::env::current_dir().context(t!("reading the current directory"))?;
-    let send = |session_id: &str, cmd: SendCommand| -> Result<SendReply> { send_to_session(&ctx, session_id, cmd) };
-    let summon = |thread_id: &str, agent: &str, text: &str, files: &[std::path::PathBuf]| -> Result<String> { summon(&ctx, thread_id, agent, text, files) };
-    let runtime_label = |h: &axel_store::Harness| launch::runtime_label(h);
-    let open_controls = |thread_id: &str| {
-        if let Some(rex) = &ctx.rex {
-            open_controls(rex, thread_id);
-        }
-    };
-    let open_terminal = |thread_id: &str| open_thread_terminal(&ctx, thread_id);
-    let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
-    let open_directory = |thread: &str| super::directory::open(&ctx, thread);
-    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: Some(&open_controls), start_swarm: Some(&start_swarm), open_terminal: Some(&open_terminal), open_directory: Some(&open_directory), open_inspector: None };
     let (stream, usage) = ctx.rex.as_ref().map(composer_neighbours).unwrap_or_default();
     if let (Some(rex), Some(stream), Some(usage)) = (&ctx.rex, &stream, &usage) {
         fit_usage_pane(rex, usage, stream);
@@ -1098,7 +1085,7 @@ pub fn run_compose(thread_id: &str) -> Result<()> {
             toggle_agent_pane(rex, block, &beside);
         }
     };
-    let res = axel_tui::run_compose(deps, thread_id, &fit, &ask, &toggle_log);
+    let res = with_composer_deps(&ctx, |deps| axel_tui::run_compose(deps, thread_id, &fit, &ask, &toggle_log))?;
     // Leaving the composer is the user ending the thread view: it doesn't
     // come back.
     super::resume::forget();
@@ -1106,6 +1093,44 @@ pub fn run_compose(thread_id: &str) -> Result<()> {
         leave(rex, stream.as_deref());
     }
     res
+}
+
+/// Build what a composer needs to act on the store and sessions, and hand it
+/// to `f`: the one place both composers (a thread's and the floor's) get it.
+fn with_composer_deps<R>(ctx: &Ctx, f: impl FnOnce(Deps) -> R) -> Result<R> {
+    let cwd = std::env::current_dir().context(t!("reading the current directory"))?;
+    let send = |session_id: &str, cmd: SendCommand| -> Result<SendReply> { send_to_session(ctx, session_id, cmd) };
+    let summon = |thread_id: &str, agent: &str, text: &str, files: &[std::path::PathBuf]| -> Result<String> { summon(ctx, thread_id, agent, text, files) };
+    let runtime_label = |h: &axel_store::Harness| launch::runtime_label(h);
+    let open_controls = |thread_id: &str| {
+        if let Some(rex) = &ctx.rex {
+            open_controls(rex, thread_id);
+        }
+    };
+    let open_terminal = |thread_id: &str| open_thread_terminal(ctx, thread_id);
+    let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(ctx, thread, command);
+    let open_directory = |thread: &str| super::directory::open(ctx, thread);
+    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: Some(&open_controls), start_swarm: Some(&start_swarm), open_terminal: Some(&open_terminal), open_directory: Some(&open_directory), open_inspector: None };
+    Ok(f(deps))
+}
+
+/// The floor's composer pane: the composer of whichever thread the floor's
+/// focus names (RFD 0011, "The floor").
+pub(super) fn run_floor_compose(current: &dyn Fn() -> Option<String>) -> Result<()> {
+    let ctx = Ctx::open()?;
+    let ask = |item_id: &str| {
+        if let (Some(rex), Some(thread)) = (&ctx.rex, current()) {
+            open_question(rex, &thread, item_id);
+        }
+    };
+    with_composer_deps(&ctx, |deps| axel_tui::run_compose_following(deps, current, &ask))?
+}
+
+/// The floor's conversation pane.
+pub(super) fn run_floor_stream(current: &dyn Fn() -> Option<String>) -> Result<()> {
+    let ctx = Ctx::open()?;
+    let owner_pk = ctx.owner()?.public().to_string();
+    axel_tui::run_stream_following(&ctx.store, &owner_pk, current)
 }
 
 /// The panes a composer (text or web) belongs with: the conversation above

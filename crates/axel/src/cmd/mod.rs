@@ -8,7 +8,7 @@ mod device;
 mod diff;
 pub(crate) mod display;
 mod effort;
-mod factory;
+pub(crate) mod factory;
 mod gc;
 mod doctor;
 mod hook;

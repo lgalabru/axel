@@ -9,6 +9,7 @@ description = "MCP server for Axel — agent and thread management tools"
 axel-identity.workspace = true
 axel-store.workspace = true
 axel-config.workspace = true
+axel-line.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true
@@ -18,3 +19,6 @@ thiserror.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

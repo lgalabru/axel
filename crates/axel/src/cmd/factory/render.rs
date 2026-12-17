@@ -5,12 +5,10 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use axel_factory::{
-    Blueprint, DiagnosticCode, EdgeTarget, EffectiveFactory, Loaded, NextChooser, ScopeId, Severity, SourceVersion,
-    StageBody, StageId, Trigger, WorkerRole,
-};
+use axel_factory::{Autonomy, Blueprint, DiagnosticCode, EffectiveFactory, Loaded, Severity, SourceVersion, Trigger, WorkerRole};
 use axel_i18n::t;
 use console::Style;
+use axel_tui::floor::blueprint::fit;
 use unicode_width::UnicodeWidthStr;
 
 /// The statement RFD 0002 and 0011 require first, in English for `--json`.
@@ -47,9 +45,6 @@ impl Paint {
     }
     fn bad(&self, text: &str) -> String {
         self.with(text, Style::new().red().bold())
-    }
-    fn owner(&self, text: &str) -> String {
-        self.with(text, Style::new().magenta())
     }
     fn title(&self, text: &str) -> String {
         self.with(text, Style::new().bold().underlined())
@@ -102,6 +97,10 @@ fn header(out: &mut String, factory: &EffectiveFactory, paint: &Paint) {
         factory.handle.clone(),
         t!("spec {version}", version = version).to_string(),
         t!("digest {digest}", digest = factory.digest.short()).to_string(),
+        match factory.autonomy {
+            Autonomy::Propose => t!("the foreman proposes follow-ups").to_string(),
+            Autonomy::Dispatch => t!("the foreman dispatches follow-ups").to_string(),
+        },
     ];
     line(out, &format!("  {}", paint.dim(&facts.join(" · "))));
     let stages = factory.blueprint.as_ref().map_or(0, |b| b.stages.len());
@@ -154,84 +153,9 @@ fn workers(out: &mut String, factory: &EffectiveFactory, paint: &Paint, width: u
 fn blueprint(out: &mut String, factory: &EffectiveFactory, blueprint: &Blueprint, paint: &Paint, width: usize) {
     line(out, "");
     line(out, &paint.title(t!("Blueprint")));
-    let drawing = Drawing { factory, blueprint, paint, width };
-    drawing.scope(out, blueprint.root, "  ");
-}
-
-struct Drawing<'a> {
-    factory: &'a EffectiveFactory,
-    blueprint: &'a Blueprint,
-    paint: &'a Paint,
-    width: usize,
-}
-
-impl Drawing<'_> {
-    /// One scope: its start, each stage with its edges, its end. Nested
-    /// scopes recurse; the depth is bounded by `SCOPE_DEPTH_MAX` at load.
-    fn scope(&self, out: &mut String, scope: ScopeId, prefix: &str) {
-        let paint = self.paint;
-        let scope = self.blueprint.scope(scope);
-        line(out, &format!("{prefix}{} {}", paint.good("▶"), paint.bold("start")));
-        let start: Vec<(EdgeTarget, Option<&str>)> = scope.start.iter().map(|e| (e.target, e.when.as_deref())).collect();
-        self.edges(out, &format!("{prefix}│"), &start);
-        for &stage in &scope.stages {
-            self.stage(out, stage, prefix);
-        }
-        line(out, &format!("{prefix}{} {}", paint.good("■"), paint.good("end")));
-    }
-
-    fn stage(&self, out: &mut String, id: StageId, prefix: &str) {
-        let paint = self.paint;
-        let stage = self.blueprint.stage(id);
-        let mut head = format!("{prefix}{} {}", paint.bold("●"), paint.bold(&stage.name));
-        if let Some(display) = &stage.display_name {
-            let _ = write!(head, " {}", paint.dim(display));
-        }
-        let worker = &self.factory.worker(stage.worker).name;
-        let _ = write!(head, "  {}", paint.worker(worker));
-        if self.blueprint.runs_inline(id) && matches!(stage.body, StageBody::Leaf { .. }) {
-            let _ = write!(head, " {}", paint.dim(t!("(same session)")));
-        }
-        for gate in &stage.gates {
-            let mark = if gate.when.is_some() { format!("⏸ {}?", gate.name) } else { format!("⏸ {}", gate.name) };
-            let _ = write!(head, "  {}", paint.gate(&mark));
-        }
-        if stage.next == NextChooser::Owner && stage.to.len() > 1 {
-            let _ = write!(head, "  {}", paint.owner(t!("⇄ you pick the next step")));
-        }
-        if let Some(visits) = stage.visits_max {
-            let _ = write!(head, "  {}", paint.dim(&t!("at most {n} visits", n = visits)));
-        }
-        line(out, &head);
-        if let StageBody::Scope { scope } = stage.body {
-            self.scope(out, scope, &format!("{prefix}│ "));
-        }
-        let to: Vec<(EdgeTarget, Option<&str>)> = stage.to.iter().map(|e| (e.target, e.when.as_deref())).collect();
-        self.edges(out, &format!("{prefix}│"), &to);
-    }
-
-    fn edges(&self, out: &mut String, rail: &str, edges: &[(EdgeTarget, Option<&str>)]) {
-        let paint = self.paint;
-        let names: Vec<String> = edges.iter().map(|(t, _)| self.target_name(*t)).collect();
-        let name_width = names.iter().map(|n| n.width()).max().unwrap_or(0);
-        for (index, ((target, when), name)) in edges.iter().zip(&names).enumerate() {
-            let branch = if index + 1 == edges.len() { "└─▶" } else { "├─▶" };
-            let shown = match target {
-                EdgeTarget::End => paint.good(&format!("{name:<name_width$}")),
-                EdgeTarget::Stage(_) => paint.bold(&format!("{name:<name_width$}")),
-            };
-            let lead = format!("{rail}   {branch} ");
-            let used = lead.width() + name_width + 2;
-            let condition = when.map(|w| fit(w, self.width.saturating_sub(used))).unwrap_or_default();
-            line(out, format!("{lead}{shown}  {}", paint.dim(&condition)).trim_end());
-        }
-    }
-
-    fn target_name(&self, target: EdgeTarget) -> String {
-        match target {
-            EdgeTarget::End => "end".to_string(),
-            EdgeTarget::Stage(id) => self.blueprint.stage(id).name.clone(),
-        }
+    for (_, drawn) in axel_tui::floor::blueprint::lines(factory, blueprint, width, &[], 0) {
+        let text = if paint.enabled { axel_tui::to_ansi(&drawn) } else { axel_tui::floor::blueprint::plain(&drawn) };
+        line(out, text.trim_end());
     }
 }
 
@@ -326,24 +250,7 @@ fn verdict(loaded: &Loaded, paint: &Paint) -> String {
     format!("\n{text}")
 }
 
-/// `text` cut to `width` columns, with an ellipsis when cut.
-fn fit(text: &str, width: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.width() <= width {
-        return flat;
-    }
-    let mut out = String::new();
-    for c in flat.chars() {
-        if out.width() + c.to_string().width() + 1 > width {
-            break;
-        }
-        out.push(c);
-    }
-    out.push('…');
-    out
-}
-
-/// Like [`fit`] for a line that may hold colour codes: measured without them.
+/// Like `fit` for a line that may hold colour codes: measured without them.
 fn fit_styled(text: &str, width: usize) -> String {
     if console::measure_text_width(text) <= width {
         return text.to_string();

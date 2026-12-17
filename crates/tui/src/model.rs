@@ -125,6 +125,8 @@ pub struct ThreadRow {
     pub agents: Vec<(String, Option<AgentColor>)>,
     /// Project names (file name of `path_hint`); empty = scratch.
     pub projects: Vec<String>,
+    /// The projects' repository keys (`host/owner/name`), where known.
+    pub repo_keys: Vec<String>,
     pub environments: Vec<String>,
     pub sessions_total: i64,
     pub sessions_live: usize,

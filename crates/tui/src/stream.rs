@@ -47,6 +47,39 @@ pub type RedirectInputFn<'a> = dyn Fn(StreamInput) -> Result<()> + 'a;
 
 /// Follow `thread_id` until the process is killed (the pane closes with its window).
 pub fn run_stream(store: &axel_store::Store, owner_pk: &str, thread_id: &str, redirect_input: Option<&RedirectInputFn<'_>>) -> Result<()> {
+    stream_thread(store, owner_pk, thread_id, redirect_input, None)
+}
+
+/// The conversation of whichever thread `current` names, printed again from
+/// the top when it changes: the floor's conversation pane (RFD 0011, "The
+/// floor"). Runs until the pane closes.
+pub fn run_stream_following(store: &axel_store::Store, owner_pk: &str, current: &dyn Fn() -> Option<String>) -> Result<()> {
+    let mut out = std::io::stdout();
+    loop {
+        let Some(thread) = current() else {
+            write!(out, "\x1b[H\x1b[2J\x1b[3J{}\r\n", t!("Pick a worker or a thread on the floor to follow its conversation here."))?;
+            out.flush()?;
+            // Bounded only by the pane's life: one cheap file read per tick.
+            while current().is_none() {
+                std::thread::sleep(TICK);
+            }
+            continue;
+        };
+        write!(out, "\x1b[H\x1b[2J\x1b[3J")?;
+        let switch = |shown: &str| current().as_deref() != Some(shown);
+        stream_thread(store, owner_pk, &thread, None, Some(&switch))?;
+    }
+}
+
+/// Print `thread_id` as it grows. Returns when `switch` says another thread
+/// is to be shown, or when input asks to quit.
+fn stream_thread(
+    store: &axel_store::Store,
+    owner_pk: &str,
+    thread_id: &str,
+    redirect_input: Option<&RedirectInputFn<'_>>,
+    switch: Option<&dyn Fn(&str) -> bool>,
+) -> Result<()> {
     let _input = redirect_input.map(|_| RawInput::new()).transpose()?;
     let mut out = std::io::stdout();
     let data = glue::load_thread(store, owner_pk, thread_id, now_secs())?;
@@ -79,6 +112,9 @@ pub fn run_stream(store: &axel_store::Store, owner_pk: &str, thread_id: &str, re
         // A failed read keeps the thread as last read; the next tick reads it again.
         if let Ok(d) = glue::load_thread(store, owner_pk, thread_id, now_secs()) {
             view.set_data(d);
+        }
+        if switch.is_some_and(|switched| switched(thread_id)) {
+            return Ok(());
         }
     }
 }

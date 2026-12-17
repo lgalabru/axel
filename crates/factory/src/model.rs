@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::blueprint::Blueprint;
 use crate::digest::Digest;
-use crate::xaxel::{FactoryLimits, Mode};
+use crate::xaxel::{Autonomy, FactoryLimits, Mode};
 
 /// Which label the tree declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -134,6 +134,7 @@ pub struct EffectiveFactory {
     pub benchmark_suites: Vec<String>,
     pub webhooks: Vec<String>,
     pub limits: FactoryLimits,
+    pub autonomy: Autonomy,
 }
 
 impl EffectiveFactory {

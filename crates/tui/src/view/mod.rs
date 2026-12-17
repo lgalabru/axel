@@ -171,6 +171,7 @@ mod tests {
                     state: StatusState::Working,
                     agents: vec![("Atlas".into(), Some(AgentColor::Purple)), ("Nova".into(), Some(AgentColor::Green))],
                     projects: vec!["axel-next".into()],
+                    repo_keys: vec![],
                     environments: vec!["macbook".into()],
                     sessions_total: 2,
                     sessions_live: 2,

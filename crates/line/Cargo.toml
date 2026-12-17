@@ -1,0 +1,15 @@
+[package]
+name = "axel-line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The factory's assembly line: a journaled ledger of asks and who may move them"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

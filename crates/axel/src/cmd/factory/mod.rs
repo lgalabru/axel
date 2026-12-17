@@ -1,6 +1,7 @@
 //! `axel factory`: factory trees (RFD 0011). Phase 1 has one command,
 //! `check`, which validates a tree and draws what Axel would make of it.
 
+mod floor;
 mod render;
 
 use std::io::Write;
@@ -11,6 +12,7 @@ use axel_factory::{Loaded, SUPPORT, load};
 use serde::Serialize;
 
 use crate::cli::FactoryCommand;
+pub use floor::FollowPane;
 
 /// The version of `check --json`'s shape; bumped on any incompatible change.
 const CHECK_JSON_FORMAT: u32 = 1;
@@ -24,6 +26,9 @@ const WIDTH_DEFAULT: usize = 100;
 pub fn run(command: FactoryCommand) -> Result<()> {
     match command {
         FactoryCommand::Check { path, json } => check(&path, json),
+        FactoryCommand::Open { path } => floor::open(&path),
+        FactoryCommand::Floor { path, focus } => floor::run_floor(&path, &focus),
+        FactoryCommand::Follow { pane, focus } => floor::follow(pane, &focus),
     }
 }
 

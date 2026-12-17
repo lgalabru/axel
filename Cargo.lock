@@ -207,6 +207,7 @@ dependencies = [
  "axel-i18n",
  "axel-identity",
  "axel-inbox",
+ "axel-line",
  "axel-mcp",
  "axel-proxy",
  "axel-rex",
@@ -330,17 +331,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "axel-line"
+version = "0.3.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "axel-mcp"
 version = "0.3.0"
 dependencies = [
  "anyhow",
  "axel-config",
  "axel-identity",
+ "axel-line",
  "axel-store",
  "rmcp",
  "schemars 0.8.22",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -415,9 +429,11 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "axel-config",
+ "axel-factory",
  "axel-i18n",
  "axel-identity",
  "axel-inbox",
+ "axel-line",
  "axel-rex",
  "axel-store",
  "base64 0.23.1",
@@ -427,6 +443,7 @@ dependencies = [
  "ratatui",
  "serde",
  "serde_json",
+ "tempfile",
  "terminal-colorsaurus",
  "unicode-width",
 ]
