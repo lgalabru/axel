@@ -50,3 +50,4 @@ An RFD can be rough. It cannot be vague about what question it is asking.
 | [0007](0007-web-panes.md) | Web panes: the thread view as a web page inside its Rex pane | discussion |
 | [0008](0008-declutter.md) | Declutter: a composer toggle that quiets agents you aren't talking to | discussion |
 | [0010](0010-bounded-swarms.md) | Bounded swarms over Axel threads and sessions | discussion |
+| [0011](0011-factories.md) | Factories: Axel as a local runtime for the Open Factory Spec | discussion |
