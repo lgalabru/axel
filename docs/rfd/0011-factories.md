@@ -765,6 +765,20 @@ nothing is spelled twice; settled in `CONTRACTS.md` in phase 2.
 
 ## What we learned
 
+- 2026-12-17 (phase 1, opus): `axel-factory` and `axel factory check` are
+  built. Parsing to a `serde_norway::Value` first refuses duplicate keys at
+  every level, `x-*` keys included (tested); typed structs then refuse unknown
+  keys through a flattened extension map, which is how spec §1's strict core
+  is enforced without `deny_unknown_fields`. The vendored 0.2.0 schemas agree
+  with our checks on every test tree (the base and one per diagnostic code);
+  Warp's 22 examples all load and draw. Readings worth recording: "the foreman
+  is never staffed inside a nested scope" is applied to leaf stages too, and a
+  nested scope driven by any enclosing driver is refused; `axel-config`'s
+  frontmatter split tolerates blank lines before the opening fence, which the
+  spec's "MUST begin with" does not; an empty harness `model` string means the
+  harness default. Phase 1's gate holds except the `extends` import fields,
+  whose inner shape stays unchecked until phase 5.
+
 - 2026-12-17: The owner ruled D3 (shared agents) and the layout: one
   directory per factory holding its spec tree, its clones and its worktrees.
   The layout settles membership, removes repository-path bindings, and

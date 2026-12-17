@@ -10,3 +10,5 @@
 | `axel-config/src/drivers/*` | `axel/cli/crates/core/src/drivers/*` | skill install only; no OTEL/tmux hooks |
 | `axel-config/src/git.rs` | `axel/cli/crates/core/src/git.rs` | trimmed: no isolated-worktree squash flow; new branches fork from HEAD |
 | `axel/src/cmd/acp.rs` | `axel/cli/crates/cli/src/commands/acp.rs` | frame parsing hooked to inbox |
+| `axel-factory/schemas/0.2.0/*.json` | `warpdotdev/open-factory-spec@b1eb020` `schemas/` (MIT, `LICENSE` beside them) | verbatim; test oracle only, not compiled in |
+| `axel-factory/tests/fixtures/warp/` | `warpdotdev/warp-factory-examples@3d3bc5d` `examples/` (MIT, `LICENSE` beside them) | verbatim; test fixtures |

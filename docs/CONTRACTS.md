@@ -1210,3 +1210,61 @@ On Nous the host always runs the proxy (rows only if the thread is inspected) an
 ### axel (bin) and axel-tui additions
 
 `axel inspect` toggles a large floating Rex pane (`axel ui --screen inspect`; outside Rex, inline). `Screen::Inspect` reads `model_requests`.
+
+## axel-factory (RFD 0011)
+
+Pure crate; no store, network, model or process. Depends on `axel-config`
+(frontmatter split) and `axel-i18n` (messages).
+
+```rust
+pub fn load(root: &Path) -> Loaded;
+pub struct Loaded { pub factory: Option<EffectiveFactory>, pub diagnostics: Vec<Diagnostic>,
+                    pub has_errors: bool, pub has_unsupported: bool }
+impl Loaded { pub fn exit_code(&self) -> u8 }          // 2 any error, 1 any unsupported, else 0
+pub struct Diagnostic { pub severity: Severity, pub code: DiagnosticCode, pub category: Category,
+                        pub file: PathBuf /* relative to the root */, pub pointer: String /* YAML path */,
+                        pub message: String /* active locale */ }
+pub enum Severity { Note, Unsupported, Error }
+pub enum Category { Read, Limit, Version, Schema, Policy, Spec, Support }
+pub enum DiagnosticCode { … }                          // ALL; each with a fixed severity() and category()
+pub struct EffectiveFactory { name, handle, description, source_version: SourceVersion, digest: Digest,
+    repositories: Vec<Repository>, workers: Vec<Worker> /* sorted by name */, foreman: WorkerId,
+    blueprint: Option<Blueprint>, automations: Vec<Automation>, runners, shared_skills, scorers,
+    benchmark_suites, webhooks: Vec<String>, limits: FactoryLimits }
+pub struct Worker { name, role: WorkerRole, description, harness: Harness, runner: Option<String>,
+    secrets, mcp_servers, required_repos, skills: Vec<String>, mode: Option<Mode>, prompt: String }
+pub struct Harness { kind: Option<String> /* None: runtime default */, model, reasoning_level, secret: Option<String> }
+pub struct Blueprint { root: ScopeId, scopes: Vec<Scope>, stages: Vec<Stage> }
+pub struct Stage { name, display_name, description, worker: WorkerId, scope: ScopeId, body: StageBody,
+    inputs, outputs, gates: Vec<Gate>, to: Vec<Edge>, next: NextChooser, visits_max: Option<u32> }
+pub enum StageBody { Leaf { prompt, prompt_file }, Scope { scope: ScopeId } }
+pub struct Edge { target: EdgeTarget /* Stage(StageId) | End */, when: Option<String> }
+pub enum NextChooser { Agent /* default */, Owner }
+pub enum Mode { Autopilot, Edits, Supervised, Plan }   // equal to axel-store RuntimeMode (tested in the bin)
+pub const SUPPORT: &[SupportEntry];                    // { field, level: Enforced|Mapped|Note|Unsupported, behaviour }
+```
+
+Reading: `factory.yaml` must sit at the root. `repos/`, `worktrees/`, `local/`
+and hidden entries are skipped; a symlink is an error and is not followed. A
+tree past a bound in `limits` is refused, never truncated. YAML mappings refuse
+duplicate keys at every level; objects refuse unknown keys except `x-*`.
+`schemaVersion` is `"0.2.0"`, or Warp's `"v1alpha1"` read through exactly these
+renames, each a `warp_alpha_rename` note: upper-case `workerRole` lowered;
+`alias`, `credentialStrategy`, `github` and `workerDefaults.workerHost` moved
+under `x-warp`; scorer `selfImprovement` moved under `x-warp`; a missing scorer
+`name` taken from its directory; auth source `managedSecret` read as `secret`.
+
+`x-axel` is strict: `factory.yaml` `{ handle, limits: { workersActiveMax,
+startsMax, stageVisitsMax, transitionsMax, deadlineMinutes } }`, a worker
+`{ mode }`, the blueprint `{ next }`, a stage `{ visitsMax, next }`, an
+automation `{ budgetUsd }`.
+
+### `axel factory check [PATH] [--json]`
+
+Prints the notice "Axel runs harnesses as your user and is not a sandbox." first,
+then the drawing, or with `--json` one object:
+`{ format: 1, root, exit_code, notice, factory: EffectiveFactory | null,
+diagnostics: [Diagnostic], support: [SupportEntry] }`. Enum values are
+snake_case; `digest` is 64 hex digits; `source_version` is `"0.2.0"` or
+`"v1alpha1"`. The process exits with `exit_code`. `format` changes on any
+incompatible change to this shape.

@@ -2311,3 +2311,160 @@
   zh-Hans: "· 第 {turn} 轮结束后仍在后台工作"
 "· background work after turn {turn} finished":
   zh-Hans: "· 第 {turn} 轮之后的后台工作已完成"
+
+# --- factory (axel-factory, `axel factory check`) ---
+# Glossary: factory 工厂 · worker 工作者 · foreman 领班 · blueprint 蓝图 ·
+# stage 阶段 · gate 关卡 · automation 自动化 · scorer 评分器 · runner 运行环境.
+# Spec field names (schemaVersion, requiredRepos, x-axel, …) stay as written.
+"(same session)":
+  zh-Hans: "（同一会话）"
+"1 automation":
+  zh-Hans: "1 个自动化"
+"1 repository":
+  zh-Hans: "1 个仓库"
+"1 stage":
+  zh-Hans: "1 个阶段"
+"1 worker":
+  zh-Hans: "1 个工作者"
+"{n} automations":
+  zh-Hans: "{n} 个自动化"
+"{n} repositories":
+  zh-Hans: "{n} 个仓库"
+"{n} stages":
+  zh-Hans: "{n} 个阶段"
+"{n} workers":
+  zh-Hans: "{n} 个工作者"
+"Automations":
+  zh-Hans: "自动化"
+"Axel runs harnesses as your user and is not a sandbox.":
+  zh-Hans: "Axel 以你的用户身份运行 harness，它不是沙箱。"
+"Blueprint":
+  zh-Hans: "蓝图"
+"Diagnostics":
+  zh-Hans: "诊断"
+"Workers":
+  zh-Hans: "工作者"
+"Not valid: nothing can be applied or run until the errors are fixed.":
+  zh-Hans: "无效：修复这些错误之前，无法应用或运行任何内容。"
+"Ready: valid, and Axel can honor everything it declares.":
+  zh-Hans: "就绪：有效，且 Axel 能遵循其中声明的全部内容。"
+"Valid, but Axel cannot honor the parts marked unsupported.":
+  zh-Hans: "有效，但 Axel 无法遵循标为不支持的部分。"
+"none: the foreman decides how work gets done":
+  zh-Hans: "无：由领班决定如何完成工作"
+"at most {n} visits":
+  zh-Hans: "最多进入 {n} 次"
+"declared, not armed":
+  zh-Hans: "已声明，未启用"
+"default harness":
+  zh-Hans: "默认 harness"
+"digest {digest}":
+  zh-Hans: "摘要 {digest}"
+"disabled":
+  zh-Hans: "已停用"
+"read as 0.2.0 through 1 rename of Warp's v1alpha1":
+  zh-Hans: "经 1 处 Warp v1alpha1 重命名，按 0.2.0 读取"
+"read as 0.2.0 through {n} renames of Warp's v1alpha1":
+  zh-Hans: "经 {n} 处 Warp v1alpha1 重命名，按 0.2.0 读取"
+"skills {list}":
+  zh-Hans: "技能 {list}"
+"spec {version}":
+  zh-Hans: "规范 {version}"
+"stage {stage}":
+  zh-Hans: "阶段 {stage}"
+"⇄ you pick the next step":
+  zh-Hans: "⇄ 由你选择下一步"
+"MCP server {subject} is reached by URL; Axel passes stdio servers only":
+  zh-Hans: "MCP 服务器 {subject} 通过 URL 访问；Axel 只传递 stdio 服务器"
+"a factory needs exactly one foreman worker; found {subject}":
+  zh-Hans: "工厂需要恰好一个领班工作者；实际为 {subject}"
+"automation targets stage {subject}, but factory.yaml has no blueprint":
+  zh-Hans: "自动化指向阶段 {subject}，但 factory.yaml 没有蓝图"
+"automation targets {subject}, which does not exist":
+  zh-Hans: "自动化指向 {subject}，但它不存在"
+"benchmark configuration: {subject}":
+  zh-Hans: "基准配置：{subject}"
+"benchmark suite name {subject} is used more than once":
+  zh-Hans: "基准套件名 {subject} 被使用了不止一次"
+"benchmark suite targets {subject}, which does not exist":
+  zh-Hans: "基准套件指向 {subject}，但它不存在"
+"benchmark tasks: {subject}":
+  zh-Hans: "基准任务：{subject}"
+"deliveryIdHeader {subject} is not a valid, credential-free header name":
+  zh-Hans: "deliveryIdHeader {subject} 不是有效且不含凭据的标头名"
+"does not match the spec's schema: {subject}":
+  zh-Hans: "不符合规范的 schema：{subject}"
+"edge to {subject}, which is not a sibling stage or end":
+  zh-Hans: "指向 {subject} 的边，它不是同级阶段，也不是 end"
+"end cannot be reached from start in scope {subject}":
+  zh-Hans: "在范围 {subject} 中，从 start 无法到达 end"
+"frontmatter: {subject}":
+  zh-Hans: "frontmatter：{subject}"
+"more than one schedule in automation {subject} omits a name":
+  zh-Hans: "自动化 {subject} 中有不止一个计划省略了名称"
+"no factory.yaml at the root of {subject}":
+  zh-Hans: "{subject} 的根目录下没有 factory.yaml"
+"not valid YAML: {subject}":
+  zh-Hans: "不是有效的 YAML：{subject}"
+"past a limit: {subject}":
+  zh-Hans: "超出上限：{subject}"
+"prompt file {subject} does not exist":
+  zh-Hans: "提示词文件 {subject} 不存在"
+"read as 0.2.0: {subject}":
+  zh-Hans: "按 0.2.0 读取：{subject}"
+"requiredRepos names {subject}, which factory.yaml does not declare":
+  zh-Hans: "requiredRepos 指定了 {subject}，但 factory.yaml 没有声明它"
+"runner {subject} asks for computer use, which Axel does not provide":
+  zh-Hans: "运行环境 {subject} 要求 computer use，Axel 不提供"
+"runner {subject} has no file under runners/":
+  zh-Hans: "运行环境 {subject} 在 runners/ 下没有文件"
+"schemaVersion {subject} is not one Axel reads (it reads \"0.2.0\" and Warp's \"v1alpha1\")":
+  zh-Hans: "Axel 不读取 schemaVersion {subject}（它读取 \"0.2.0\" 和 Warp 的 \"v1alpha1\"）"
+"scorer labels: {subject}":
+  zh-Hans: "评分器标签：{subject}"
+"scorer name {subject} is used more than once":
+  zh-Hans: "评分器名 {subject} 被使用了不止一次"
+"scorer targets {subject}, which does not exist":
+  zh-Hans: "评分器指向 {subject}，但它不存在"
+"scorer {subject} has an empty rubric":
+  zh-Hans: "评分器 {subject} 的评分标准为空"
+"spawnableBy names {subject}, which is not a worker":
+  zh-Hans: "spawnableBy 指定了 {subject}，但它不是工作者"
+"spawnableBy on {subject}: Axel's team reach cannot express it yet":
+  zh-Hans: "{subject} 上的 spawnableBy：Axel 的团队可联系范围暂时无法表达它"
+"stage name {subject} is used more than once in the blueprint":
+  zh-Hans: "阶段名 {subject} 在蓝图中被使用了不止一次"
+"stage worker {subject} is not a worker":
+  zh-Hans: "阶段工作者 {subject} 不是工作者"
+"start.to may not target end ({subject})":
+  zh-Hans: "start.to 不能指向 end（{subject}）"
+"the blueprint's root worker {subject} is not the foreman":
+  zh-Hans: "蓝图的根工作者 {subject} 不是领班"
+"worker containment: {subject}":
+  zh-Hans: "工作者嵌套：{subject}"
+"worker {subject} declares spawnableBy, which the spec forbids when a blueprint exists":
+  zh-Hans: "工作者 {subject} 声明了 spawnableBy，而存在蓝图时规范禁止这样做"
+"x-axel: {subject}":
+  zh-Hans: "x-axel：{subject}"
+"{subject} cannot be read":
+  zh-Hans: "无法读取 {subject}"
+"{subject} has no effect in a local runtime":
+  zh-Hans: "{subject} 在本地运行时中不起作用"
+"{subject} is a symbolic link; factory trees are read without following links":
+  zh-Hans: "{subject} 是符号链接；读取工厂目录时不跟随链接"
+"{subject} is not UTF-8 text":
+  zh-Hans: "{subject} 不是 UTF-8 文本"
+"{subject} is not a file the spec defines here; it is ignored":
+  zh-Hans: "规范在此处没有定义 {subject} 这个文件；已忽略"
+"{subject} more diagnostics not shown":
+  zh-Hans: "还有 {subject} 条诊断未显示"
+"{subject} must name its codeForge":
+  zh-Hans: "{subject} 必须指明其 codeForge"
+"{subject} points outside the factory root":
+  zh-Hans: "{subject} 指向工厂根目录之外"
+"{subject} uses extends; shared components are not supported yet":
+  zh-Hans: "{subject} 使用了 extends；暂不支持共享组件"
+"{subject}: Axel cannot enforce a hook format yet, so the spec requires refusing it":
+  zh-Hans: "{subject}：Axel 暂时无法强制执行任何 hook 格式，因此规范要求拒绝它"
+"{subject}: Axel cannot restrict egress":
+  zh-Hans: "{subject}：Axel 无法限制出站网络访问"

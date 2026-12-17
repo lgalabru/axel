@@ -1,0 +1,20 @@
+[package]
+name = "axel-factory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Load, resolve and validate Open Factory Spec trees"
+
+[dependencies]
+axel-config.workspace = true
+axel-i18n.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+jsonschema = { version = "0.61", default-features = false }

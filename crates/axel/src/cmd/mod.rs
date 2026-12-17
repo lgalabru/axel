@@ -8,6 +8,7 @@ mod device;
 mod diff;
 pub(crate) mod display;
 mod effort;
+mod factory;
 mod gc;
 mod doctor;
 mod hook;
@@ -117,6 +118,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
         Some(Command::Log { session, follow }) => log::run(&session, follow),
         Some(Command::Agent { command }) => agent::run(command),
         Some(Command::Team { command }) => team::run(command),
+        Some(Command::Factory { command }) => factory::run(command),
         Some(Command::Skills { command }) => skills::run(command),
         Some(Command::Thread { command }) => thread::run(command),
         Some(Command::Hook { harness, guard_only }) => hook::run(harness, guard_only),

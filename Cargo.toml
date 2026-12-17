@@ -22,6 +22,7 @@ axel-acp = { path = "crates/acp" }
 axel-mcp = { path = "crates/mcp" }
 axel-i18n = { path = "crates/i18n" }
 axel-proxy = { path = "crates/proxy" }
+axel-factory = { path = "crates/factory" }
 
 anyhow = "1"
 thiserror = "2"

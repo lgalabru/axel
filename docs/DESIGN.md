@@ -1366,3 +1366,43 @@ Finder on macOS, Explorer on Windows, or the default file manager through
 `xdg-open` on Linux. We resolve the thread's worktree on each press, falling back
 to its project directory and then the pane directory. The file manager runs on
 the host running Axel; a remote host does not open a directory on another client.
+
+## Factories (RFD 0011)
+
+A factory is a declared tree, in the format of Warp's
+[Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) 0.2.0:
+workers, skills, a staged blueprint with human gates, automations, runners.
+[RFD 0011](rfd/0011-factories.md) plans how Axel applies and runs one, in
+phases. Phase 1 is built: the loader and `axel factory check`.
+
+`axel-factory` is pure apart from one bounded read of the tree. It reads every
+file under the factory directory, skipping `repos/`, `worktrees/` and `local/`
+(the factory's local state, RFD 0011 "On disk") and never following a link. It
+parses each resource by its path, reads Warp's `v1alpha1` label as 0.2.0
+through a closed list of five renames, resolves the inheritance of spec §4,
+checks the cross-file rules of §5 and the blueprint graph, and reports what
+Axel honors. The result is an `EffectiveFactory` (names as ids, closed sets as
+enums, a SHA-256 digest of every file) when no diagnostic is an error.
+
+Each finding has a fixed code, severity and category. `Error` means the tree
+breaks the spec; `Unsupported` means it is valid but Axel cannot honor it (a
+network policy, hooks, `extends`), and no flag lowers it; `Note` means it has
+no effect locally (runner images, event triggers, scorers). `check` exits 0, 1
+or 2 accordingly.
+
+`axel factory check [PATH]` draws the factory: its workers, the blueprint as a
+flow (every scope's start, stages with their worker, gates and edges, nested
+scopes on their own rail), its automations, then the diagnostics and a verdict.
+Every line fits the terminal. `--json` prints the same load with the support
+matrix ([contract](CONTRACTS.md#axel-factory-rfd-0011)).
+
+The upstream JSON Schemas are vendored as a test oracle, not a dependency: a
+test checks that a file is rejected by our schema checks exactly when the
+schema rejects it, across the base tree and every diagnostic case. Warp's 22
+examples are vendored as fixtures and all load.
+
+Bounds (`axel_factory::limits`): 2048 files, depth 8, 256 KiB a file, 32
+workers, 64 stages, scope depth 4, 16 edges and 8 gates a stage, 64
+automations, 256 diagnostics. Reading a tree at those bounds is at most
+512 MiB in the worst case but a real one is tens of files and kilobytes; the
+load is one pass, and its cost is the read.

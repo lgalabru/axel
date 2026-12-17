@@ -55,6 +55,12 @@ pub enum Command {
         #[command(subcommand)]
         command: TeamCommand,
     },
+    /// Factories: a declared set of workers, skills and a staged workflow (RFD 0011).
+    #[command(visible_alias = "factories")]
+    Factory {
+        #[command(subcommand)]
+        command: FactoryCommand,
+    },
     /// Skills this project can use: directories, and remote skills pinned in AXEL.lock.
     #[command(visible_alias = "skill")]
     Skills {
@@ -506,6 +512,20 @@ pub enum ReachArg {
     Team,
     /// Its teams' leads if it is a member; every member of a team it leads.
     Lead,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FactoryCommand {
+    /// Validate a factory tree and show what Axel would honor (exit 0 ready,
+    /// 1 unsupported parts, 2 errors).
+    Check {
+        /// The factory's directory (the one holding factory.yaml).
+        #[arg(default_value = ".")]
+        path: std::path::PathBuf,
+        /// Print the result as JSON (format documented in docs/CONTRACTS.md).
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
