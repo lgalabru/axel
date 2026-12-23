@@ -69,6 +69,9 @@ pub struct ThreadUpdate {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<ThreadState>,
+    /// How many messages agents may send before the owner must write again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_messages: Option<crate::MessageLimit>,
 }
 
 /// What a kind 102 envelope does to the thread's project set.

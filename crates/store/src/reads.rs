@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, Row, ToSql, params, params_from_iter};
 use crate::log::{EVENT_COLS, row_envelope};
 use crate::wire::{self, ParticipantAction, kind, tag};
 use crate::{TurnMark,
-    Error, Harness, INBOX_SCOPE, Participant, ParticipantRole, Session, SessionFilter, Status, Store, Thread,
+    Error, Harness, INBOX_SCOPE, MessageLimit, Participant, ParticipantRole, Session, SessionFilter, Status, Store, Thread,
     ThreadFilter, ThreadProject, ThreadSummary, ThreadWorkspace, Turn, TurnSummary, Usage,
     UsageSample, UsageTotals, UsageWindows, SessionContext, LimitWindow, PlanLimit,
     SECONDS_PER_DAY, SECONDS_PER_HOUR, get_integer, sql_integer, sql_limit,
@@ -845,5 +845,29 @@ impl Store {
         ))?;
         let rows = st.query_map(params![thread_id, kind::STATUS], row_envelope)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// How many messages agents may send on a thread before the owner must
+    /// write there again: what the newest `thread.update` that sets it says,
+    /// else the default.
+    ///
+    /// Read from the log rather than a column of `threads`: a limit that
+    /// arrived while this replica ran a build that didn't know it still counts.
+    pub fn thread_max_messages(&self, thread_id: &str) -> Result<MessageLimit, Error> {
+        let mut st = self.conn.prepare(
+            "SELECT content FROM events
+             WHERE thread_id = ?1 AND kind = ?2 AND applied_at IS NOT NULL
+             ORDER BY created_at DESC, id DESC",
+        )?;
+        let mut rows = st.query(params![thread_id, kind::THREAD_UPDATE])?;
+        while let Some(row) = rows.next()? {
+            let content: String = row.get(0)?;
+            // One this build can't read sets nothing.
+            let update: Option<crate::wire::ThreadUpdate> = serde_json::from_str(&content).ok();
+            if let Some(max) = update.and_then(|u| u.max_messages) {
+                return Ok(max);
+            }
+        }
+        Ok(MessageLimit::default())
     }
 }

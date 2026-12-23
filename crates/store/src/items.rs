@@ -192,6 +192,22 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// When the owner last wrote on a thread, in Unix milliseconds: its newest
+    /// user message that names no sending agent (`from`), however many items
+    /// followed it.
+    pub fn owner_last_wrote(&self, thread_id: &str) -> Result<Option<i64>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT at FROM conversation_items
+                 WHERE thread_id = ?1 AND kind = ?2 AND json_type(content_json, '$.from') IS NULL
+                 ORDER BY at DESC LIMIT 1",
+                params![thread_id, ItemKind::UserMessage.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// The last `limit` items across every session of a thread, ordered by
     /// `(at, seq)` ascending (newest last).
     pub fn thread_items(

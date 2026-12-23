@@ -2495,6 +2495,74 @@ fn agent_policy_defaults_round_trip_and_reach_edits() {
 }
 
 #[test]
+fn a_threads_message_limit_is_the_newest_one_set_on_every_replica() {
+    let s = store();
+    let owner = Keypair::generate();
+    let t = s.create_thread(&owner, "T", "t", None).unwrap();
+    let other = s.create_thread(&owner, "U", "u", None).unwrap();
+    let (default, sixty) = (MessageLimit::AtMost(THREAD_MAX_MESSAGES_DEFAULT), MessageLimit::AtMost(60));
+    assert_eq!(s.thread_max_messages(&t.id).unwrap(), default);
+
+    s.set_thread_max_messages(&owner, &t.id, MessageLimit::Unlimited).unwrap();
+    assert_eq!(s.thread_max_messages(&t.id).unwrap(), MessageLimit::Unlimited);
+    s.set_thread_max_messages(&owner, &t.id, sixty).unwrap();
+    s.update_thread(&owner, &t.id, Some("renamed"), None).unwrap();
+    assert_eq!(s.thread_max_messages(&t.id).unwrap(), sixty, "the later one, and a rename keeps it");
+    assert_eq!(s.get_thread(&t.id).unwrap().unwrap().title, "renamed");
+    assert_eq!(s.thread_max_messages(&other.id).unwrap(), default, "per thread");
+
+    // Only who takes part in the thread sets it.
+    assert!(matches!(s.set_thread_max_messages(&Keypair::generate(), &t.id, MessageLimit::Unlimited), Err(Error::Unauthorized(_))));
+    assert!(matches!(s.set_thread_max_messages(&owner, "nope", sixty), Err(Error::NotFound(_))));
+    s.rebuild_projections().unwrap();
+    assert_eq!(s.thread_max_messages(&t.id).unwrap(), sixty);
+
+    // It travels with the thread's events, as to a remote host.
+    let host = store();
+    sync_all(&s, &host);
+    assert_eq!(host.thread_max_messages(&t.id).unwrap(), sixty);
+}
+
+#[test]
+fn a_message_limit_reads_as_a_number_or_unlimited() {
+    for (text, limit, json) in [
+        ("60", MessageLimit::AtMost(60), r#"{"kind":"at_most","messages":60}"#),
+        ("0", MessageLimit::AtMost(0), r#"{"kind":"at_most","messages":0}"#),
+        ("unlimited", MessageLimit::Unlimited, r#"{"kind":"unlimited"}"#),
+    ] {
+        assert_eq!(text.parse::<MessageLimit>().unwrap(), limit);
+        assert_eq!(limit.to_string(), text);
+        assert_eq!(serde_json::to_string(&limit).unwrap(), json);
+        assert_eq!(serde_json::from_str::<MessageLimit>(json).unwrap(), limit);
+    }
+    for bad in ["", "-1", "1.5", "lots", "99999999999"] {
+        assert!(bad.parse::<MessageLimit>().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_owners_last_message_is_found_however_much_followed_it() {
+    let s = store();
+    let (owner, atlas) = (Keypair::generate(), Keypair::generate());
+    s.insert_agent(&agent_spec("atlas", &atlas, Some(&owner))).unwrap();
+    let t = s.create_thread(&owner, "T", "t", None).unwrap();
+    let session = s.start_session(&atlas, &new_session(&t.id, &atlas, "local")).unwrap();
+    assert_eq!(s.owner_last_wrote(&t.id).unwrap(), None, "nobody wrote yet");
+
+    let push = |kind, content| s.push_item(&item(&session, 1, kind, None, None, content)).unwrap();
+    let at = |id: &str, ms: i64| s.conn.execute("UPDATE conversation_items SET at = ?2 WHERE id = ?1", rusqlite::params![id, ms]).unwrap();
+    at(&push(ItemKind::UserMessage, serde_json::json!({ "text": "first" })).id, 1_000);
+    at(&push(ItemKind::UserMessage, serde_json::json!({ "text": "go on" })).id, 2_000);
+    // An agent's message, and what the agent did since, aren't the owner writing.
+    at(&push(ItemKind::UserMessage, serde_json::json!({ "text": "hi", "from": "PKnova" })).id, 3_000);
+    for n in 0..50 {
+        at(&push(ItemKind::AssistantMessage, serde_json::json!({ "text": "working" })).id, 4_000 + n);
+    }
+    assert_eq!(s.owner_last_wrote(&t.id).unwrap(), Some(2_000));
+    assert_eq!(s.owner_last_wrote("another-thread").unwrap(), None);
+}
+
+#[test]
 fn summons_check_reach_cycles_depth_mode_and_budget() {
     let s = store();
     let owner = Keypair::generate();

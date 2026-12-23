@@ -164,36 +164,35 @@ pub fn send_from(ctx: &Ctx, origin: &Origin, recipients: &[String], hosts: &[(St
     Ok(SendReport { message_id: env.id, thread: thread_id, deliveries })
 }
 
-/// Agent-to-agent messages a thread takes before the owner must speak again.
-/// Summon chains are bounded by depth; this bounds agents that are already
-/// running from talking to each other forever.
-pub const MAX_AGENT_MESSAGES: usize = 20;
-
-/// Refuse when agents have sent [`MAX_AGENT_MESSAGES`] on `thread_id` since
-/// the owner last wrote there.
+/// Refuse an agent's message once agents have sent as many on `thread_id`
+/// since the owner last wrote there as the thread allows.  Summon chains are
+/// bounded by depth; this bounds agents that are already running from talking
+/// to each other forever.
 fn check_chatter(ctx: &Ctx, thread_id: &str) -> Result<()> {
+    let axel_store::MessageLimit::AtMost(max) = ctx.store.thread_max_messages(thread_id)? else { return Ok(()) };
+    let sent = agent_messages_since_owner(ctx, thread_id)?;
+    if sent >= max {
+        let thread = super::thread::short_id(thread_id, super::thread::THREAD_ID_SHORT_CHARS);
+        bail!(
+            "agents have sent {sent} messages on this thread since the owner last wrote, and its limit is {max}; stop and wait for the owner, who can raise it with `axel thread edit {thread} --max-messages N`"
+        );
+    }
+    Ok(())
+}
+
+/// How many messages agents, all of them together, have sent on `thread_id`
+/// since the owner last wrote there.
+pub fn agent_messages_since_owner(ctx: &Ctx, thread_id: &str) -> Result<u32> {
     // The owner writes from any of its machines (RFD 0004).
     let owner = ctx.store.principal(&ctx.owner()?.public().to_base58())?;
-    let since_ms = ctx
-        .store
-        .thread_items(thread_id, 2000)?
-        .iter()
-        .filter(|it| it.kind == axel_store::ItemKind::UserMessage && it.content.get("from").is_none())
-        .map(|it| it.at)
-        .max()
-        .unwrap_or(0);
-    let mut sent = 0_usize;
+    let since_ms = ctx.store.owner_last_wrote(thread_id)?.unwrap_or(0);
+    let mut sent = 0_u32;
     for e in ctx.store.thread_messages(thread_id)? {
         if secs_to_ms(e.created_at) >= since_ms && ctx.store.principal(&e.from)? != owner {
             sent += 1;
         }
     }
-    if sent >= MAX_AGENT_MESSAGES {
-        bail!(
-            "agents have sent {sent} messages on this thread since the owner last wrote; stop and wait for the owner (the limit is {MAX_AGENT_MESSAGES})"
-        );
-    }
-    Ok(())
+    Ok(sent)
 }
 
 /// Get `text` in front of `recipient` on `thread_id`: into its live managed
@@ -424,6 +423,103 @@ mod tests {
             owner: None,
             device: None,
         }
+    }
+
+    /// An agent the owner attested, with its key here, that may message anyone.
+    fn talker(ctx: &Ctx, name: &str) -> String {
+        let key = axel_store::Keypair::generate();
+        let pubkey = key.public().to_base58();
+        let auth_tag = Some(axel_identity::attest(&ctx.owner().unwrap(), &key.public(), "").unwrap().to_tag());
+        let new = axel_store::NewAgent { pubkey: pubkey.clone(), name: name.into(), harness: axel_store::Harness::Claude, auth_tag, ..Default::default() };
+        ctx.store.insert_agent(&new).unwrap();
+        ctx.keystore.put_agent(&key).unwrap();
+        let policy = axel_store::AgentPolicy { reach: axel_store::Reach::Anyone, ..Default::default() };
+        ctx.store.set_agent_policy(&pubkey, &policy).unwrap();
+        pubkey
+    }
+
+    #[test]
+    fn agents_stop_at_the_threads_message_limit_until_the_owner_writes() {
+        let keys = tempfile::tempdir().unwrap();
+        let ctx = Ctx {
+            store: axel_store::Store::open_memory().unwrap(),
+            keystore: axel_identity::Keystore::open_at(keys.path().join("keys.json"), false).unwrap(),
+            rex: None,
+        };
+        let owner = ctx.owner().unwrap();
+        let (atlas, nova) = (talker(&ctx, "atlas"), talker(&ctx, "nova"));
+        let thread_id = ctx.store.create_thread(&owner, "T", "t", None).unwrap().id;
+        // Notes to an agent that isn't on the thread start nothing.  Each has
+        // its own text: the same one in the same second is the same envelope.
+        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+        let clock = std::cell::Cell::new(now - 1_000);
+        let send = |from: &str, to: &str| {
+            let _acting = super::super::policy::act_as(from, None);
+            clock.set(clock.get() + 1);
+            let origin = Origin { thread_id: Some(thread_id.clone()), created_at: Some(clock.get()), ..Default::default() };
+            let text = format!("note {}", clock.get());
+            send_from(&ctx, &origin, &[to.to_string()], &[], &text, MessageKind::Fyi).map(|_| ()).map_err(|e| e.to_string())
+        };
+        let limit = |max: &str| ctx.store.set_thread_max_messages(&owner, &thread_id, max.parse().unwrap()).unwrap();
+
+        // The default, counted over both agents.
+        for n in 0..axel_store::THREAD_MAX_MESSAGES_DEFAULT {
+            let (from, to) = if n % 2 == 0 { (&atlas, &nova) } else { (&nova, &atlas) };
+            send(from, to).unwrap();
+        }
+        let refused = send(&atlas, &nova).unwrap_err();
+        assert!(refused.starts_with("agents have sent 20 messages on this thread since the owner last wrote"), "{refused}");
+        assert!(refused.contains(&format!("axel thread edit {} --max-messages N", &thread_id[..12])), "{refused}");
+
+        // Raising the thread's limit lets every agent on it go on.
+        limit("22");
+        send(&atlas, &nova).unwrap();
+        send(&nova, &atlas).unwrap();
+        for (from, to) in [(&atlas, &nova), (&nova, &atlas)] {
+            assert!(send(from, to).unwrap_err().contains("its limit is 22"));
+        }
+        assert_eq!(agent_messages_since_owner(&ctx, &thread_id).unwrap(), 22, "refused messages aren't sent");
+
+        // Unlimited never stops them; a number does again, at once.
+        limit("unlimited");
+        for _ in 0..30 {
+            send(&atlas, &nova).unwrap();
+        }
+        limit("40");
+        assert!(send(&atlas, &nova).unwrap_err().starts_with("agents have sent 52 messages"));
+
+        // The owner writing starts the count again; a lower limit then bites sooner.
+        let env = ctx.store.local_environment().unwrap();
+        let session = ctx
+            .store
+            .start_session(&owner, &axel_store::NewSession {
+                thread_id: thread_id.clone(),
+                agent_pubkey: atlas.clone(),
+                environment_id: env.id,
+                environment_label: env.label,
+                project_repo_key: None,
+                harness: axel_store::Harness::Claude,
+                runtime_mode: Default::default(),
+                resumed_from: None,
+                runtime: axel_store::SessionRuntime::Pane,
+            })
+            .unwrap();
+        ctx.store
+            .push_item(&axel_store::NewItem {
+                session_id: session.id,
+                thread_id: thread_id.clone(),
+                turn: 1,
+                kind: axel_store::ItemKind::UserMessage,
+                status: None,
+                ref_id: None,
+                content: serde_json::json!({ "text": "go on" }),
+            })
+            .unwrap();
+        // The owner's item is stamped with the real time; what follows comes after it.
+        clock.set(now + 60);
+        limit("1");
+        send(&nova, &atlas).unwrap();
+        assert!(send(&atlas, &nova).unwrap_err().contains("its limit is 1;"));
     }
 
     #[test]

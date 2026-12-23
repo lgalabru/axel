@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use axel_i18n::t;
-use axel_store::{SessionFilter, Thread, ThreadFilter, ThreadState, ThreadWorkspace, WorkspaceKind};
+use axel_store::{MessageLimit, SessionFilter, Thread, ThreadFilter, ThreadState, ThreadWorkspace, WorkspaceKind};
 use axel_tui::{LaunchRequest, ThreadOp};
 
 use super::text::{fit, pad, pad_left};
@@ -76,6 +76,7 @@ pub fn run(cmd: ThreadCommand) -> Result<()> {
         }
         ThreadCommand::Resume { thread, agent } => resume(&ctx, &thread, agent),
         ThreadCommand::Attach { thread, project, worktree } => attach(&ctx, &thread, project, worktree),
+        ThreadCommand::Edit { thread, max_messages } => edit(&ctx, &thread, max_messages),
         ThreadCommand::Questions { json } => questions(&ctx, json),
         ThreadCommand::Ls { json, all } => list(&ctx, json, all),
         ThreadCommand::Show { thread } => show(&ctx, &thread),
@@ -93,7 +94,7 @@ pub fn run(cmd: ThreadCommand) -> Result<()> {
 }
 
 /// Characters of a thread id shown where a short one is enough to find it.
-const THREAD_ID_SHORT_CHARS: usize = 12;
+pub(super) const THREAD_ID_SHORT_CHARS: usize = 12;
 /// Characters of an agent's pubkey shown when its name is unknown.
 const PUBKEY_SHORT_CHARS: usize = 8;
 /// Most threads `axel thread ls` lists.
@@ -102,7 +103,7 @@ const LIST_THREADS_MAX: usize = 100;
 const SHOW_MESSAGES_MAX: usize = 10;
 
 /// The first `chars` characters of an id (all of it when shorter).
-fn short_id(id: &str, chars: usize) -> &str {
+pub(super) fn short_id(id: &str, chars: usize) -> &str {
     id.char_indices().nth(chars).map_or(id, |(end, _)| &id[..end])
 }
 
@@ -204,6 +205,21 @@ fn attach(ctx: &Ctx, thread: &str, project: std::path::PathBuf, worktree: Option
     Ok(())
 }
 
+/// `axel thread edit`: the owner's settings for a thread.
+fn edit(ctx: &Ctx, thread: &str, max_messages: MessageLimit) -> Result<()> {
+    if super::policy::caller_agent().is_some() {
+        bail!("agents can't change a thread's limits; ask the owner to run this");
+    }
+    let t = resolve(ctx, thread)?;
+    ctx.store.set_thread_max_messages(&ctx.owner()?, &t.id, max_messages)?;
+    let says = match max_messages {
+        MessageLimit::AtMost(max) => t!("{title}: agents stop after {max} messages until you write again", title = t.title, max = max),
+        MessageLimit::Unlimited => t!("{title}: agents may send each other any number of messages", title = t.title),
+    };
+    println!("{says}");
+    Ok(())
+}
+
 /// One question waiting for the owner, as `axel thread questions --json`
 /// prints it (Rex's palette reads it, `axel.lua`).
 #[derive(serde::Serialize)]
@@ -292,6 +308,12 @@ fn show(ctx: &Ctx, thread: &str) -> Result<()> {
         );
         println!("  {}  {} {line}", se.id, pad(&se.state.to_string(), 8));
     }
+    let sent = super::inbox::agent_messages_since_owner(ctx, &t.id)?;
+    let says = match ctx.store.thread_max_messages(&t.id)? {
+        MessageLimit::AtMost(max) => t!("agent messages since you last wrote: {sent} of {max}", sent = sent, max = max),
+        MessageLimit::Unlimited => t!("agent messages since you last wrote: {sent} (unlimited)", sent = sent),
+    };
+    println!("{says}");
     let msgs = ctx.store.thread_messages(&t.id)?;
     println!("{}", t!("messages: {n}", n = msgs.len()));
     for m in msgs.iter().rev().take(SHOW_MESSAGES_MAX).rev() {

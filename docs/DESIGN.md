@@ -126,7 +126,7 @@ signed-event lineage, minus the relay.
   | kind | name | content / tags |
   |---|---|---|
   | 100 | `thread.create` | content = intent; tags `title` |
-  | 101 | `thread.update` | content = JSON `{title?, state?}` |
+  | 101 | `thread.update` | content = JSON `{title?, state?, max_messages?}` |
   | 102 | `thread.project` | content = JSON `{op: attach\|detach, repo_key, path_hint, workspace_kind, branch}` |
   | 103 | `thread.participant` | tags `["p", pubkey]`, content = JSON `{role: owner\|member\|agent, op: add\|remove}` |
   | 110 | `session.start` | tags `["s", session_id]` `["p", agent]`; content = JSON `{environment_id, environment_label, project_repo_key?, harness, runtime_mode, resumed_from?}` |
@@ -1034,6 +1034,11 @@ thread view (TUI, any pane) ──unix socket──▶ axel session host <id> �
   delivered as any message; tagged `reply`; never summons). The asker reads it framed as
   an answer the owner has already seen. A turn a reply started returns nothing, so
   agents can't ping-pong.
+- **Agents stop talking without the owner**: `send` from an agent is refused once agents,
+  all together and answers included, have sent the thread's `max_messages` (20 by default)
+  since the owner last wrote there. `axel thread edit THREAD --max-messages N|unlimited`
+  changes it with a `thread.update`, so it holds on every machine that works on the thread and reaches
+  a running host at its next sync. Only the owner may run it.
 - **Asking for reach**: when `send` is refused only because the sender may not reach a
   recipient, Axel's MCP server asks the owner by MCP elicitation (one choice: allow this
   message, always allow, don't allow). The Claude adapter answers Claude's `elicitation`

@@ -1111,6 +1111,14 @@
   zh-Hans: "会话："
 "agent {agent}  env {env}  harness {harness}  resume {resume}":
   zh-Hans: "智能体 {agent}  环境 {env}  harness {harness}  恢复 {resume}"
+"{title}: agents stop after {max} messages until you write again":
+  zh-Hans: "{title}：智能体发送 {max} 条消息后会停下，等你再次发言"
+"{title}: agents may send each other any number of messages":
+  zh-Hans: "{title}：智能体之间可以发送任意数量的消息"
+"agent messages since you last wrote: {sent} (unlimited)":
+  zh-Hans: "自你上次发言以来的智能体消息：{sent}（不限）"
+"agent messages since you last wrote: {sent} of {max}":
+  zh-Hans: "自你上次发言以来的智能体消息：{sent}/{max}"
 "messages: {n}":
   zh-Hans: "消息：{n}"
 "settled: {title}":

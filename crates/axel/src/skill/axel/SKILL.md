@@ -169,7 +169,7 @@ starts a session. A refusal names the exact command that would allow it:
 | `the summon chain would reach depth N …` | Too many agents summoned in a row. | Do the work yourself, or ask the owner. |
 | `… reached its $X daily budget …` | That agent has spent its budget for today. | Tell the owner. |
 | Your harness waits, or says a usage limit is hit | The owner's plan window is used up (`axel usage --pane` shows the windows and when each resets). | Stop and say so; don't retry in a loop. |
-| `agents have sent N messages on this thread since the owner last wrote …` | Agents have talked long enough without the owner. | Stop, summarise where things stand for the owner, and end your turn. |
+| `agents have sent N messages on this thread since the owner last wrote …` | Agents have talked as long as this thread allows without the owner. | Stop, summarise where things stand for the owner, and end your turn. If there is more to discuss, quote the command that raises the limit. |
 
 You can't change policies or create agents yourself: `axel agent edit`,
 `axel agent new` and `create_agent` refuse agents.

@@ -701,6 +701,15 @@ pub enum ThreadCommand {
         #[arg(long, value_name = "BRANCH", num_args = 0..=1, default_missing_value = "")]
         worktree: Option<String>,
     },
+    /// Change a thread's settings.
+    Edit {
+        thread: String,
+        /// How many messages agents may send each other on this thread before
+        /// they stop and wait for you to write there again (default 20), or
+        /// `unlimited`.
+        #[arg(long, value_name = "N|unlimited")]
+        max_messages: axel_store::MessageLimit,
+    },
     /// Questions agents are waiting for you to answer, oldest first.
     Questions {
         #[arg(long)]

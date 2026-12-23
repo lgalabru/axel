@@ -740,6 +740,45 @@ pub struct Thread {
     pub done_at: Option<i64>,
 }
 
+/// How many messages agents may send on a thread before the owner must write
+/// there again, unless the thread says otherwise.
+pub const THREAD_MAX_MESSAGES_DEFAULT: u32 = 20;
+
+/// How many messages agents, all of them together, may send on a thread
+/// before the owner must write there again.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "messages", rename_all = "snake_case")]
+pub enum MessageLimit {
+    Unlimited,
+    AtMost(u32),
+}
+
+impl Default for MessageLimit {
+    fn default() -> Self {
+        MessageLimit::AtMost(THREAD_MAX_MESSAGES_DEFAULT)
+    }
+}
+
+impl std::fmt::Display for MessageLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MessageLimit::Unlimited => f.write_str("unlimited"),
+            MessageLimit::AtMost(n) => write!(f, "{n}"),
+        }
+    }
+}
+
+impl std::str::FromStr for MessageLimit {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        if s == "unlimited" {
+            return Ok(MessageLimit::Unlimited);
+        }
+        s.parse().map(MessageLimit::AtMost).map_err(|_| "a whole number or `unlimited`".to_string())
+    }
+}
+
 /// How a thread works on one project.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ThreadWorkspace {

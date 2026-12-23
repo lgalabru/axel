@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::wire::{self, kind, tag};
 use crate::{TurnMark, 
-    Error, Harness, LimitWindow, NewSession, ParticipantRole, Relationship, Session, SessionUpdate, StatusReport, Store,
+    Error, Harness, LimitWindow, MessageLimit, NewSession, ParticipantRole, Relationship, Session, SessionUpdate, StatusReport, Store,
     Thread, ThreadState, ThreadWorkspace, TurnSummary, Usage, UsageDelta, new_id, now, sql_integer,
 };
 
@@ -154,17 +154,20 @@ impl Store {
         if title.is_none() && state.is_none() {
             return Ok(());
         }
-        let content = serde_json::to_string(&wire::ThreadUpdate {
-            title: title.map(str::to_string),
-            state,
-        })?;
-        let env = self.build(
-            signer,
-            kind::THREAD_UPDATE,
-            content,
-            Some(thread_id),
-            vec![],
-        )?;
+        let update = wire::ThreadUpdate { title: title.map(str::to_string), state, ..Default::default() };
+        self.commit_thread_update(signer, thread_id, &update)
+    }
+
+    /// Set how many messages agents may send on a thread before the owner must
+    /// write there again (see [`Store::thread_max_messages`]).
+    pub fn set_thread_max_messages(&self, signer: &Keypair, thread_id: &str, max_messages: MessageLimit) -> Result<(), Error> {
+        self.require_thread(thread_id)?;
+        let update = wire::ThreadUpdate { max_messages: Some(max_messages), ..Default::default() };
+        self.commit_thread_update(signer, thread_id, &update)
+    }
+
+    fn commit_thread_update(&self, signer: &Keypair, thread_id: &str, update: &wire::ThreadUpdate) -> Result<(), Error> {
+        let env = self.build(signer, kind::THREAD_UPDATE, serde_json::to_string(update)?, Some(thread_id), vec![])?;
         self.commit(&env)
     }
 

@@ -139,6 +139,7 @@ impl Store {
     // ---- typed writers: build + sign + append + project ----
     pub fn create_thread(&self, signer: &Keypair, title: &str, intent: &str, parent: Option<(&str, Relationship)>) -> Result<Thread, Error>;   // thread_id = envelope id; signer becomes owner participant
     pub fn update_thread(&self, signer: &Keypair, thread_id: &str, title: Option<&str>, state: Option<ThreadState>) -> Result<(), Error>;
+    pub fn set_thread_max_messages(&self, signer: &Keypair, thread_id: &str, max_messages: MessageLimit) -> Result<(), Error>;  // a thread.update {max_messages}
     pub fn attach_project(&self, signer: &Keypair, thread_id: &str, repo_key: Option<&str>, path_hint: &Path, ws: &ThreadWorkspace) -> Result<(), Error>;
     pub fn detach_project(&self, signer: &Keypair, thread_id: &str, repo_key_or_path: &str) -> Result<(), Error>;
     pub fn add_participant(&self, signer: &Keypair, thread_id: &str, pubkey: &str, role: ParticipantRole) -> Result<(), Error>;
@@ -171,6 +172,8 @@ impl Store {
     pub fn pending_requests(&self) -> Result<Vec<Envelope>, Error>;
     pub fn replies_to(&self, id: &str) -> Result<Vec<Envelope>, Error>;
     pub fn thread_messages(&self, thread_id: &str) -> Result<Vec<Envelope>, Error>;      // kinds < 100 only
+    pub fn thread_max_messages(&self, thread_id: &str) -> Result<MessageLimit, Error>;   // the newest applied thread.update that sets it, else the default; read from the log, no column
+    // pub enum MessageLimit { Unlimited, AtMost(u32) }: Default = AtMost(THREAD_MAX_MESSAGES_DEFAULT = 20); Display/FromStr `60` | `unlimited`; JSON {"kind":"at_most","messages":60} | {"kind":"unlimited"}
 
     // ---- local-only ----
     pub fn local_environment(&self) -> Result<Environment, Error>; pub fn set_environment_rex_host(&self, id: &str, host: &str) -> Result<(), Error>;
@@ -618,6 +621,7 @@ impl Store {
     pub fn item_by_ref(&self, session_id: &str, ref_id: &str) -> Result<Option<ConversationItem>, Error>;
     pub fn items(&self, session_id: &str, after_seq: i64, limit: usize) -> Result<Vec<ConversationItem>, Error>;
     pub fn thread_items(&self, thread_id: &str, limit: usize) -> Result<Vec<ConversationItem>, Error>;   // all sessions, by (at, seq), newest last
+    pub fn owner_last_wrote(&self, thread_id: &str) -> Result<Option<i64>, Error>;   // unix ms of the newest UserMessage with no `from`, however far back
     pub fn pending_items(&self, thread_id: Option<&str>) -> Result<Vec<ConversationItem>, Error>;   // Permission|Question with Pending
     pub fn set_session_socket(&self, session_id: &str, socket_path: Option<&Path>) -> Result<(), Error>;  // local column sessions.socket_path
     // shared turn summaries: envelope kind 40 "turn", tags t + s, content JSON = TurnSummary
