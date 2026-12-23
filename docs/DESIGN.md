@@ -1032,7 +1032,9 @@ thread view (TUI, any pane) ──unix socket──▶ axel session host <id> �
   ends by returning its last assistant message to that agent: the host runs `axel send
   --reply --to <agent>` with the session's environment (signed, policy-checked and
   delivered as any message; tagged `reply`; never summons). The asker reads it framed as
-  an answer the owner has already seen. A turn a reply started returns nothing, so
+  an answer the owner has already seen or, on a decluttered thread, one they haven't
+  and it should tell them about. The item in the recipient's session records `reply`,
+  which is how the thread view tells an answer from a request. A turn a reply started returns nothing, so
   agents can't ping-pong.
 - **Asking for reach**: when `send` is refused only because the sender may not reach a
   recipient, Axel's MCP server asks the owner by MCP elicitation (one choice: allow this
@@ -1107,33 +1109,34 @@ thread view (TUI, any pane) ──unix socket──▶ axel session host <id> �
   A finished turn is recorded `done` (cancelled: `idle`, failed: `error`), which Rex marks
   as an unseen result, and the pane rings the bell (BEL) whenever an agent becomes `done`
   or `blocked`, as Claude Code does when it finishes or needs you.
-- **Declutter** (RFD 0008): Ctrl+O in the composer switches the thread between
-  everything and a decluttered view, as a HUD's declutter does. It is a view only:
-  no item is removed, and sending, reply targets, agent states and catch-up see the
-  whole thread either way. Decluttered, the owner's messages, permissions and
-  questions (pending or answered) and errors always show. Of an agent, the thread
-  shows what its level says: `everything` is everything, with the messages it sends and
-  gets; `outcomes` (the default) is the last assistant message of each finished turn;
-  `replies` is that only for turns the owner started. The level is the thread's
-  for that agent when it has one, else the agent's own (`axel agent edit NAME
-  --declutter everything|outcomes|replies|default`). Addressing an agent by name in the
-  composer of a decluttered thread sets the thread's level for it to `everything`. A turn
-  still running shows none of its prose: its last message isn't known until it ends.
-  Everything held back between two rows that show is **activity**, a line per agent:
-  what it last said there, or what its tool calls did, and how much more there is
-  (`⋯ nova  All green; the flaky test is gone · 8 updates · 1 report · 14 tool calls`). In Rex
-  each line links to a floating pane of that agent's held-back work in that stretch
-  (`axel thread activity`); in the full-screen view Space opens it in place. The
-  thread controls (Ctrl+D) have a **Declutter** step (`d`): the switch (`o`), every
-  agent with its level and where it comes from (default, its own, this thread), and
-  under the list what the selected agent last said in the newest held-back stretch.
-  Space steps the selected agent's level for this thread, `u` goes back to its own,
-  `p` saves the level as its own on every thread, `r` puts every agent back to its
-  own on this thread. No change asks first, and the pane stays on the step. The
-  composer footer says `DCLT n hidden`. The switch (`thread_views`) and the levels
-  (`agent_declutter`, `thread_agent_declutter`) are local-only rows, never
-  envelopes; the stream pane reads them on its tick and prints the thread again when
-  they change. The web panes don't declutter yet.
+- **Declutter** (RFD 0008): the thread as a conversation with the agent you talk to,
+  and the others as statuses. It is a view only: no item is removed, and sending,
+  agent states and catch-up see the whole thread either way. Decluttered, the owner's
+  messages, permissions and questions (pending or answered) and errors always show.
+  Of an agent, the last message of a finished turn shows when it answers the owner:
+  the owner started the turn, or an answer to something the agent asked for on the
+  owner's request did and no other answer is still to come. While one is, that
+  message is the agent's status; if the agent it waits for fails, is cancelled or is
+  gone, the message shows after all. Reports to other agents, messages between
+  agents, tool calls and thoughts don't show. A turn still running shows none of its
+  prose: its last message isn't known until it ends. The rule never asks who is a
+  lead; it follows who asked whom.
+  The agents are chips on the rule above the message box: at work, waiting, done,
+  needing you or stopped, five at most, one that needs you the last to fold, and always
+  on one row: opened up, they come a page at a time. They stay
+  until the owner's request is answered, then the finished ones fold into one chip.
+  Tab goes to them; the one you are on shows what it was asked and its latest steps.
+  Typing writes to it. Enter answers what it asks or opens its transcript in a floating
+  pane (`axel thread activity`: all it did and said, a line for each message another agent
+  sent it); ↑ opens that too. Space sets how much of it the thread shows: its status, also
+  its replies (the last message of each finished turn), also its steps (all it is asked,
+  says and does). The level is that thread's, and changes nothing agents are told.
+  A thread with two or more agents is decluttered by itself; the thread controls'
+  **Declutter** step (Ctrl+D, `d`) changes when, Ctrl+O switches one thread. The
+  switch and the default (`thread_views`) and each agent's level
+  (`thread_agent_declutter`) are local-only rows, never envelopes; the stream pane
+  reads them on its tick and prints the thread again when they change. The web panes
+  don't declutter yet.
 - **Notes**: `send` with `fyi` (`axel send --fyi`) tags the signed message `fyi`. To a
   live managed session it's `Command::Note`: a `UserMessage` item with `fyi: true`, no
   turn started, read in the next catch-up. It never summons. Inbox entries that already

@@ -682,60 +682,10 @@
   zh-Hans: "精简"
 "show all":
   zh-Hans: "显示全部"
-"{n} hidden":
-  zh-Hans: "已隐藏 {n} 条"
-"default":
-  zh-Hans: "默认"
-"its own":
-  zh-Hans: "自身设置"
-"this thread":
-  zh-Hans: "此话题"
 "Declutter":
   zh-Hans: "精简"
-"off: switch it on, and choose what shows of each agent":
-  zh-Hans: "已关闭：开启它，并设置每个智能体显示多少"
-"off · the thread shows everything":
-  zh-Hans: "已关闭 · 话题显示全部内容"
-"1 update":
-  zh-Hans: "1 条进展"
-"{n} updates":
-  zh-Hans: "{n} 条进展"
-"1 report":
-  zh-Hans: "1 份汇报"
-"{n} reports":
-  zh-Hans: "{n} 份汇报"
-"1 agent message":
-  zh-Hans: "1 条智能体间消息"
-"{n} agent messages":
-  zh-Hans: "{n} 条智能体间消息"
-"on, hiding {what}: choose what shows of each agent":
-  zh-Hans: "已开启，隐藏了 {what}：设置每个智能体显示多少"
 "nothing yet":
   zh-Hans: "暂无内容"
-"on · hiding {what}":
-  zh-Hans: "已开启 · 隐藏了 {what}"
-"latest work shows in full":
-  zh-Hans: "最新工作完整显示"
-"latest work: no updates or tool calls":
-  zh-Hans: "最新工作：没有进展或工具调用"
-"hiding {what}":
-  zh-Hans: "隐藏了 {what}"
-"{agent}'s latest hidden message:":
-  zh-Hans: "{agent} 最近一条被隐藏的消息："
-"shows everything":
-  zh-Hans: "显示全部"
-"hides nothing":
-  zh-Hans: "不隐藏任何内容"
-"shows replies to you, reports to other agents":
-  zh-Hans: "显示给你的回复、给其他智能体的汇报"
-"hides updates, agent messages, tool calls":
-  zh-Hans: "隐藏进展、智能体间消息、工具调用"
-"shows replies to you":
-  zh-Hans: "显示给你的回复"
-"hides reports to other agents, updates, agent messages, tool calls":
-  zh-Hans: "隐藏给其他智能体的汇报、进展、智能体间消息、工具调用"
-"↑↓ agent  Space level  u unset  p make default  r reset  o on/off  Esc":
-  zh-Hans: "↑↓ 智能体  Space 级别  u 取消  p 设为默认  r 重置  o 开/关  Esc"
 "(shift+tab to cycle)":
   zh-Hans: "（Shift+Tab 切换）"
 "send a message to decline and redirect the agent · Tab to answer":
@@ -1678,24 +1628,6 @@
 "pushing the code to {host}: {error}":
   zh-Hans: "将代码推送到 {host}：{error}"
 
-"{agent} · activity":
-  zh-Hans: "{agent} · 活动"
-"opening the activity in Rex":
-  zh-Hans: "在 Rex 中打开活动"
-"held back by declutter":
-  zh-Hans: "精简视图中隐藏的内容"
-"This stretch is no longer among the thread's newest items.":
-  zh-Hans: "这一段已不在此话题最新的条目中。"
-"{agent}: {level} on this thread":
-  zh-Hans: "{agent}：在此话题中为 {level}"
-"{agent}: back to its own level":
-  zh-Hans: "{agent}：恢复自身设置"
-"{agent}: {level} on every thread":
-  zh-Hans: "{agent}：在所有话题中为 {level}"
-"every agent back to its own level on this thread":
-  zh-Hans: "此话题中的所有智能体已恢复自身设置"
-"declutter  {level}":
-  zh-Hans: "精简  {level}"
 # cmd/ui.rs: axel inspect
 "opening the token inspector in Rex":
   zh-Hans: "在 Rex 中打开 token 检查器"
@@ -2311,3 +2243,81 @@
   zh-Hans: "· 第 {turn} 轮结束后仍在后台工作"
 "· background work after turn {turn} finished":
   zh-Hans: "· 第 {turn} 轮之后的后台工作已完成"
+
+# RFD 0008: declutter, the agents on the strip and the controls step
+"needs you":
+  zh-Hans: "需要你处理"
+"stopped":
+  zh-Hans: "已停止"
+"paused":
+  zh-Hans: "已暂停"
+"{n} done":
+  zh-Hans: "{n} 个已完成"
+"{n} more":
+  zh-Hans: "另有 {n} 个"
+"transcript":
+  zh-Hans: "工作记录"
+"type to decline and redirect {agent}":
+  zh-Hans: "输入消息即拒绝并让 {agent} 改做别的"
+"↑↓ and Enter answer · a message goes to {agent}":
+  zh-Hans: "↑↓ 和 Enter 回答 · 消息会发给 {agent}"
+"Tab to answer · a message goes to {agent}":
+  zh-Hans: "Tab 回答 · 消息会发给 {agent}"
+"type to write to {agent}":
+  zh-Hans: "直接输入即可发给 {agent}"
+"asked by {agent}: {text}":
+  zh-Hans: "{agent} 交办：{text}"
+"you asked: {text}":
+  zh-Hans: "你交办：{text}"
+"nobody has asked it anything yet":
+  zh-Hans: "还没有人向它交办任务"
+"{names} are working…":
+  zh-Hans: "{names} 正在工作…"
+"no pane to open it in here · ^O shows everything":
+  zh-Hans: "此处无法打开窗格 · ^O 显示全部"
+"↑↓ and Enter answer · a message declines and redirects":
+  zh-Hans: "↑↓ 和 Enter 作答 · 发消息则拒绝并改变方向"
+"in threads with two or more agents":
+  zh-Hans: "在有两个或更多智能体的话题中"
+"in every thread":
+  zh-Hans: "在所有话题中"
+"in no thread, until you switch it on":
+  zh-Hans: "不自动开启，由你手动开启"
+"on: you read the answers, the agents' work shows as status":
+  zh-Hans: "已开启：你只看答复，智能体的工作以状态显示"
+"off: every message and tool call shows":
+  zh-Hans: "已关闭：显示所有消息和工具调用"
+"on · switched on here":
+  zh-Hans: "已开启 · 在此话题手动开启"
+"off · switched off here":
+  zh-Hans: "已关闭 · 在此话题手动关闭"
+"On by itself":
+  zh-Hans: "自动开启"
+"replies":
+  zh-Hans: "回复"
+"steps":
+  zh-Hans: "步骤"
+"the last thing {agent} said:":
+  zh-Hans: "{agent} 最近说的话："
+"↑↓ agent  Space level  o on/off  w when  r reset  Esc":
+  zh-Hans: "↑↓ 智能体  Space 级别  o 开关  w 时机  r 重置  Esc"
+"{agent}: its replies show here":
+  zh-Hans: "{agent}：在此显示它的回复"
+"{agent}: its every step shows here":
+  zh-Hans: "{agent}：在此显示它的每一步"
+"{agent}: only its status shows here":
+  zh-Hans: "{agent}：在此仅显示状态"
+"on by itself: {when}":
+  zh-Hans: "自动开启：{when}"
+"this thread is back to the default":
+  zh-Hans: "此话题已恢复默认设置"
+"{agent} · transcript":
+  zh-Hans: "{agent} · 工作记录"
+"opening the agent's work in Rex":
+  zh-Hans: "在 Rex 中打开智能体的工作"
+"on":
+  zh-Hans: "已开启"
+"off":
+  zh-Hans: "已关闭"
+"send or clear your message to answer {agent}":
+  zh-Hans: "先发送或清空消息，再回答 {agent}"

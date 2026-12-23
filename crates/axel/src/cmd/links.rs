@@ -10,7 +10,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use axel_i18n::t;
-use axel_tui::util::{ActivityLink, CopyLink, DiffLink, Editor, RevealLink, ToolsLink};
+use axel_tui::util::{CopyLink, DiffLink, Editor, RevealLink, ToolsLink};
 #[cfg(test)]
 use axel_tui::util::url_path;
 
@@ -115,10 +115,6 @@ pub fn open_url(url: &str) -> Result<()> {
     if let Some(diff) = DiffLink::parse(url) {
         return open_diff(&diff);
     }
-    if let Some(link) = ActivityLink::parse(url) {
-        let rex = axel_rex::Rex::new(axel_rex::RexEnv { server: link.server.clone(), session: link.session.clone(), block: String::new() });
-        return open_activity(&rex, &link.thread, &link.after, &link.agent);
-    }
     let link = ToolsLink::parse(url).with_context(|| t!("not an Axel link: {url}", url = url))?;
     let rex = axel_rex::Rex::new(axel_rex::RexEnv { server: link.server.clone(), session: link.session.clone(), block: String::new() });
     let exe = std::env::current_exe()?.to_string_lossy().into_owned();
@@ -153,35 +149,35 @@ fn open_diff(link: &DiffLink) -> Result<()> {
     Ok(())
 }
 
-/// An activity line, opened (a click on it in the conversation): what
-/// declutter holds back of `agent` in
-/// that stretch, in a floating pane where the tool calls pane goes.
-pub(super) fn open_activity(rex: &axel_rex::Rex, thread: &str, after: &str, agent: &str) -> Result<()> {
+/// ↑ on an agent of a decluttered thread: its transcript, in a
+/// floating pane where the tool calls pane goes.
+pub(super) fn open_work(rex: &axel_rex::Rex, thread: &str, agent: &str) -> Result<()> {
     let exe = std::env::current_exe()?.to_string_lossy().into_owned();
-    let cmd = vec![exe, "thread".into(), "activity".into(), thread.to_string(), after.to_string(), agent.to_string()];
-    let label = t!("{agent} · activity", agent = agent.to_lowercase());
+    let cmd = vec![exe, "thread".into(), "activity".into(), thread.to_string(), agent.to_string()];
+    let label = t!("{agent} · transcript", agent = agent.to_lowercase());
     // The pane reads the database this process reads (`$AXEL_DB`, `$AXEL_HOME`).
-    rex.new_floating_terminal_with_focus(&label, TOOLS_BOUNDS, &cmd, None, &super::ui::passthrough_env(), true).context(t!("opening the activity in Rex"))?;
+    rex.new_floating_terminal_with_focus(&label, TOOLS_BOUNDS, &cmd, None, &super::ui::passthrough_env(), true).context(t!("opening the agent's work in Rex"))?;
     Ok(())
 }
 
-/// `axel thread activity THREAD AFTER AGENT`: the work of `agent` that
-/// declutter holds back in one stretch of the thread, as the conversation
-/// prints it with declutter off; then a key closes the floating pane.
-pub fn show_activity(thread_id: &str, after: &str, agent: &str) -> Result<()> {
+/// `axel thread activity THREAD AGENT`: what `agent` did and said on the
+/// thread, in full, and a line for each message another agent sent it; then a
+/// key closes the floating pane.
+pub fn show_activity(thread_id: &str, agent: &str) -> Result<()> {
     // Probe before settled_width starts crossterm's event reader.
     let _ = axel_tui::theme::terminal_colors();
     let ctx = super::Ctx::open()?;
     let thread = ctx.store.get_thread(thread_id)?.with_context(|| t!("no thread {id}", id = thread_id))?;
     let owner = ctx.owner()?.public().to_base58();
-    let data = axel_tui::load_thread_data(&ctx.store, &owner, &thread.id)?;
+    let data = axel_tui::load_agent_work(&ctx.store, &owner, &thread.id, agent)?;
     let render = |width: usize| {
         let mut out = String::from("\x1b[H\x1b[2J\x1b[3J");
-        out.push_str(&format!("\x1b[1m{}\x1b[0m\x1b[2m · {}\x1b[0m\r\n", agent.to_lowercase(), t!("held back by declutter")));
+        out.push_str(&format!("\x1b[1m{}\x1b[0m\x1b[2m · {}\x1b[0m\r\n", agent.to_lowercase(), t!("transcript")));
         out.push_str(&wrap_plain(&thread.title, width, "", DIM));
-        match axel_tui::activity_text(&data, after, agent, width) {
-            Some(text) => out.push_str(&text),
-            None => out.push_str(&format!("\r\n{}\r\n", t!("This stretch is no longer among the thread's newest items."))),
+        if data.items.is_empty() {
+            out.push_str(&format!("\r\n{}\r\n", t!("nothing yet")));
+        } else {
+            out.push_str(&axel_tui::activity_text(&data, agent, width));
         }
         out.push_str("\r\n");
         out.push_str(&format!("\x1b[2m{}\x1b[0m\r\n", t!("Esc or q closes · scroll as usual")));
@@ -239,7 +235,7 @@ fn command_of(it: &axel_store::ConversationItem) -> Option<String> {
 /// The pane's title: who ran the calls, and how many (`lyra · 3 tool calls`).
 fn pane_label(ctx: &super::Ctx, link: &ToolsLink) -> Option<String> {
     let items = ctx.store.thread_items(&link.thread, 5_000).ok()?;
-    let calls = fold_calls(&items, &link.fold);
+    let calls = fold_calls(&items, &link.fold, folded(ctx, &link.thread, &link.fold).as_deref());
     let who = calls.first().and_then(|c| agent_name(ctx, &c.session_id))?;
     Some(format!("{who} · {}", count(calls.len())))
 }
@@ -262,11 +258,14 @@ pub fn show_tools(thread_id: &str, fold: &str) -> Result<()> {
     let ctx = super::Ctx::open()?;
     let thread = ctx.store.get_thread(thread_id)?.with_context(|| t!("no thread {id}", id = thread_id))?;
     let items = ctx.store.thread_items(&thread.id, 5_000)?;
-    let calls = fold_calls(&items, fold);
+    let calls = fold_calls(&items, fold, folded(&ctx, &thread.id, fold).as_deref());
     let linker = Linker::new(thread_dir(&ctx, &thread.id), Editor::from_env());
-    // How long each took: until the next thing on the thread.
-    let start = items.iter().position(|i| i.id == fold).unwrap_or(0);
-    let took = |k: usize| items.get(start + k + 1).map(|n| n.at - items[start + k].at);
+    // How long each took: until the next thing its agent did.
+    let took = |k: usize| {
+        let call = calls.get(k)?;
+        let at = items.iter().position(|i| i.id == call.id)?;
+        items[at + 1..].iter().find(|i| i.session_id == call.session_id).map(|next| next.at - call.at)
+    };
     let who = calls.first().and_then(|c| agent_name(&ctx, &c.session_id)).unwrap_or_else(|| t!("agent").into());
     let span = match (calls.first(), took(calls.len().saturating_sub(1))) {
         (Some(f), Some(last)) => {
@@ -308,9 +307,22 @@ pub fn show_tools(thread_id: &str, fold: &str) -> Result<()> {
     Ok(())
 }
 
-/// The fold starting at `first`: it and the tool calls right after it, in
-/// the thread's order (as the conversation pane folds them).
-fn fold_calls<'a>(items: &'a [axel_store::ConversationItem], first: &str) -> Vec<&'a axel_store::ConversationItem> {
+/// The calls of the fold starting at `first`, by id, as the conversation pane
+/// folds them now: a decluttered thread leaves the other agents' out.  `None`
+/// when no fold starts there any more.
+fn folded(ctx: &super::Ctx, thread_id: &str, first: &str) -> Option<Vec<String>> {
+    let owner = ctx.owner().ok()?.public().to_base58();
+    let data = axel_tui::load_thread_data(&ctx.store, &owner, thread_id).ok()?;
+    let view = axel_tui::thread::ThreadView::new(thread_id, data);
+    Some(view.run_from(first)?.into_iter().map(str::to_string).collect())
+}
+
+/// The fold starting at `first`: the calls in `folded`, else it and the tool
+/// calls right after it, in the thread's order.
+fn fold_calls<'a>(items: &'a [axel_store::ConversationItem], first: &str, folded: Option<&[String]>) -> Vec<&'a axel_store::ConversationItem> {
+    if let Some(ids) = folded {
+        return items.iter().filter(|i| ids.contains(&i.id)).collect();
+    }
     let Some(start) = items.iter().position(|i| i.id == first) else { return Vec::new() };
     items[start..].iter().take_while(|i| i.kind == axel_store::ItemKind::ToolCall).collect()
 }
@@ -2029,9 +2041,12 @@ mod tests {
             item("m", AssistantMessage, serde_json::json!({ "text": "done" })),
             item("t3", ToolCall, serde_json::json!({})),
         ];
-        let ids: Vec<&str> = fold_calls(&items, "t1").iter().map(|i| i.id.as_str()).collect();
+        let ids: Vec<&str> = fold_calls(&items, "t1", None).iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, vec!["t1", "t2"]);
-        assert!(fold_calls(&items, "nope").is_empty());
+        assert!(fold_calls(&items, "nope", None).is_empty());
+        // As a decluttered thread folds them: past what it doesn't show.
+        let ids: Vec<&str> = fold_calls(&items, "t1", Some(&["t1".into(), "t3".into()])).iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["t1", "t3"]);
     }
 
     #[test]

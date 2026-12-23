@@ -631,13 +631,24 @@ impl<'a> App<'a> {
                 {
                     t.set_error(t!("error: {message}", message = format!("{e:#}")));
                 }
+                self.refresh(true);
+                None
+            }
+            ThreadAction::Visibility { agent, to } => {
+                if let Some(t) = self.thread.as_mut()
+                    && let Err(e) = glue::set_visibility(self.deps.store, &t.thread_id, &agent, to)
+                {
+                    t.set_error(t!("error: {message}", message = format!("{e:#}")));
+                }
+                None
+            }
+            ThreadAction::OpenWork { agent } => {
+                if let Some(t) = self.thread.as_mut() {
+                    crate::compose::open_work(self.deps, &t.thread_id.clone(), t, &agent);
+                }
                 None
             }
             ThreadAction::Send { session_id, cmd } => {
-                if let (crate::thread::SendCommand::Prompt { text, .. }, Some(t)) = (&cmd, self.thread.as_ref()) {
-                    // A view setting: failing to save it must not hold the message.
-                    let _ = glue::expand_mentioned(self.deps.store, &t.thread_id, text);
-                }
                 let reply = (self.deps.send)(&session_id, cmd).map_err(|e| format!("{e:#}"));
                 if let Some(t) = self.thread.as_mut() {
                     t.on_reply(reply);
@@ -646,8 +657,6 @@ impl<'a> App<'a> {
                 None
             }
             ThreadAction::Summon { thread_id, agent, text, attachments } => {
-                let mention = if text.is_empty() { format!("@{agent}") } else { text.clone() };
-                let _ = glue::expand_mentioned(self.deps.store, &thread_id, &mention);
                 let reply = (self.deps.summon)(&thread_id, &agent, &text, &attachments).map_err(|e| format!("{e:#}"));
                 if let Some(t) = self.thread.as_mut() {
                     match reply {
@@ -692,11 +701,13 @@ impl PromptFit {
 
 fn event_loop(terminal: &mut ratatui::DefaultTerminal, deps: &Deps, owner_pk: &str, initial: Screen) -> Result<Outcome> {
     let mut app = App::new(deps, owner_pk, initial);
+    let opened = Instant::now();
     loop {
         let size = terminal.size()?;
         app.launcher.prompt_width = view::launcher_view::prompt_width(size.width);
         if let Some(thread) = app.thread.as_mut() {
             thread.set_composer_width(size.width);
+            thread.tick = crate::util::spinner_tick(opened);
         }
         app.dashboard.compact =
             view::dashboard_view::mode_for(ratatui::layout::Rect::new(0, 0, size.width, size.height))

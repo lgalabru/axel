@@ -17,7 +17,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::glue;
-use crate::model::{ItemBody, ItemKind, ItemStatus, ThreadItem};
+use crate::model::{ItemBody, ItemKind, ItemStatus, ThreadItem, Visibility};
 use crate::theme;
 use crate::thread::{Row, ThreadView};
 use crate::util::now_secs;
@@ -132,9 +132,11 @@ fn print_tick(out: &mut impl Write, s: &mut Stream, width: &mut WidthWatch, view
     // shows can't redraw that tail in place: the cursor can't climb past
     // the top. Print it all again, as for a new width.
     let tail_overflows = !s.tail_fits(h);
-    // Declutter was switched, or an agent's level changed: other rows show
-    // now, and the ones in scrollback can't be taken back. Print it all again.
-    let view_changed = s.shows.as_ref().is_some_and(|shows| *shows != shows_of(view));
+    // Declutter was switched, or more or less of an agent shows: other rows,
+    // and the ones in scrollback can't be taken back.  Or a
+    // decluttered thread shows a message it held until now, above rows that
+    // are printed already.  Print it all again.
+    let view_changed = s.shows.as_ref().is_some_and(|shows| *shows != shows_of(view)) || s.missed_a_row(view);
     let print = match width.on_tick(w) {
         Width::Same if tail_overflows || view_changed => {
             write!(out, "\x1b[H\x1b[2J\x1b[3J{}\r\n", to_ansi(&header_line(view)))?;
@@ -516,11 +518,11 @@ struct Stream {
 }
 
 /// What decides which rows a thread shows, beyond its items: the declutter
-/// switch and each agent's level.
-type Shows = (bool, Vec<(String, crate::model::Declutter)>);
+/// switch and how much of each agent shows.
+type Shows = (bool, std::collections::BTreeMap<String, Visibility>);
 
 fn shows_of(v: &ThreadView) -> Shows {
-    (v.data.declutter, v.data.declutter_levels.clone())
+    (v.data.declutter, v.data.visibility.iter().cloned().collect())
 }
 
 /// Each attachment chip under a message links to its file, shown in Finder
@@ -560,6 +562,17 @@ impl Stream {
         self.last_live.clear();
     }
 
+    /// A decluttered thread shows a row above ones already in scrollback: an
+    /// agent's note was held while it waited for answers, and none is coming
+    /// any more.  With declutter off a new row up there is an old one, in
+    /// another shape (see [`Stream::printed_through`]), and so is a run of
+    /// calls always.
+    fn missed_a_row(&self, v: &ThreadView) -> bool {
+        let Some(through) = self.printed_through.as_ref().filter(|_| v.data.declutter) else { return false };
+        let items = &v.data.items;
+        v.rows().iter().filter(|row| !matches!(row, Row::Fold(_))).any(|row| !self.committed.contains(&row.key(items)) && last_item(row).is_some_and(|at| position(&items[at]) < *through))
+    }
+
     /// A row as terminal output; a run of tool calls links to its details.
     fn row_ansi(&self, v: &ThreadView, row: &Row, width: usize) -> Vec<String> {
         let mut lines: Vec<String> = if let Row::Prose(i) = row
@@ -579,9 +592,10 @@ impl Stream {
         } else {
             render_row(v, row, width).iter().map(to_ansi).collect()
         };
-        if let (Row::Fold(idx), Some(base), Some(first)) = (row, &self.links, lines.first_mut()) {
+        if let (Row::Fold(idx), Some(base), Some(line)) = (row, &self.links, lines.last_mut()) {
+            // Its agent's badge may be above it.
             let link = crate::util::ToolsLink { fold: v.data.items[idx[0]].id.clone(), ..base.clone() };
-            *first = crate::util::hyperlink(&link.url(), first);
+            *line = crate::util::hyperlink(&link.url(), line);
         }
         // The change line under a turn opens that turn's diff.
         if let (Row::Changes(i), Some(base), Some(first)) = (row, &self.links, lines.first_mut()) {
@@ -597,21 +611,6 @@ impl Stream {
         }
         if let Row::Prose(i) = row {
             link_chips(&mut lines, &v.data.items[*i], width);
-        }
-        // Each agent's activity line opens what it did in that stretch.
-        if let (Row::Quiet { after, idxs }, Some(base)) = (row, &self.links) {
-            let items = &v.data.items;
-            let quiet = crate::declutter::quiet(&v.data, idxs);
-            for (line, agent) in lines.iter_mut().zip(&quiet.agents) {
-                let link = crate::util::ActivityLink {
-                    thread: base.thread.clone(),
-                    after: crate::thread::quiet_anchor(items, *after).to_string(),
-                    agent: agent.name.clone(),
-                    session: base.session.clone(),
-                    server: base.server.clone(),
-                };
-                *line = crate::util::hyperlink(&link.url(), line);
-            }
         }
         lines
     }
@@ -640,7 +639,10 @@ impl Stream {
         let width = width.saturating_sub(1).max(20);
         let rows = v.rows();
         let items = &v.data.items;
-        let working = v.is_working();
+        // Decluttered, other agents' work keeps no row live: only what is
+        // still to come of the row itself does.
+        let working = v.is_working() && !v.data.declutter;
+        let grows = |row: &Row| working || (v.data.declutter && run_goes_on(v, row));
         let mut commit: Vec<String> = Vec::new();
         let mut live_rows: Vec<&Row> = Vec::new();
         let mut blocked = false;
@@ -656,7 +658,7 @@ impl Stream {
                 continue;
             }
             // Commit in order: once one row is still moving, the rest wait.
-            if !blocked && is_settled(row, items, i + 1 == rows.len(), working) {
+            if !blocked && !(i + 1 == rows.len() && grows(row)) && is_settled(row, v) {
                 commit.extend(self.row_ansi(v, row, width));
                 self.committed.insert(key);
                 if let Some(end) = end
@@ -672,11 +674,15 @@ impl Stream {
         let mut live: Vec<String> = live_rows.iter().flat_map(|r| self.row_ansi(v, r, width)).collect();
         live.extend(self.unread_ansi(v, width));
         if working {
-            let who = v.data.agents.iter().find(|a| a.2 == crate::model::StatusState::Working).map(|a| a.0.clone()).unwrap_or_else(|| t!("agent").into());
+            let who: Vec<&str> = v.data.agents.iter().filter(|a| a.2 == crate::model::StatusState::Working).map(|a| a.0.as_str()).collect();
+            let text = match who[..] {
+                [who] => t!("{who} is working…", who = who),
+                _ => t!("{names} are working…", names = who.join(", ")),
+            };
             let frame = SPINNER[self.tick % SPINNER.len()];
             live.push(to_ansi(&Line::from(vec![
                 Span::styled(format!("{frame} "), theme::accent()),
-                Span::styled(t!("{who} is working…", who = who), theme::dim()),
+                Span::styled(crate::util::ellipsize(&text, width.saturating_sub(2)), theme::dim()),
             ])));
         }
         // Never draw a tail taller than the pane: cursor-up can't go past the
@@ -714,28 +720,42 @@ impl Stream {
     }
 }
 
-/// What declutter holds back of `agent` in the stretch named `anchor`, as
-/// the conversation would print it with declutter off: terminal output,
-/// lines ended `\r\n`.  `None` when the stretch has left the window.
-pub fn activity_text(data: &crate::model::ThreadData, anchor: &str, agent: &str, width: usize) -> Option<String> {
-    let items = ThreadView::held_back(data, anchor, agent);
-    if items.is_empty() {
-        return None;
-    }
-    let mut stretch = data.clone();
-    stretch.items = items;
-    stretch.declutter = false;
-    let view = ThreadView::new(&data.thread_id, stretch);
+/// The transcript of `agent`: the items of `data` (its sessions' and the
+/// messages it sent) as the conversation prints them with declutter off, in
+/// terminal output, lines ended `\r\n`.  Only its own words are in full: a
+/// message another agent sent it is one line, and so is one of its own that
+/// says again what it just wrote, as the answers it passes back do.
+pub fn activity_text(data: &crate::model::ThreadData, agent: &str, width: usize) -> String {
+    let view = ThreadView::new(&data.thread_id, crate::model::ThreadData { declutter: false, ..data.clone() });
     let stream = Stream::default();
     let width = width.saturating_sub(1).max(20);
+    let is_agent = |it: &ThreadItem| it.agent.as_ref().is_some_and(|(name, _)| name.eq_ignore_ascii_case(agent));
+    let text = |it: &ThreadItem| match &it.body {
+        ItemBody::Text(t) => t.trim().to_string(),
+        _ => String::new(),
+    };
+    let wrote: std::collections::HashSet<String> = data.items.iter().filter(|it| it.kind == ItemKind::AssistantMessage && is_agent(it)).map(text).collect();
     let mut out = String::new();
+    let mut after_line = false;
     for row in view.rows() {
-        for line in stream.row_ansi(&view, &row, width) {
+        let relayed = match &row {
+            Row::Prose(i) => Some(&view.data.items[*i]).filter(|it| it.relay_to.is_some() && (!is_agent(it) || wrote.contains(&text(it)))),
+            _ => None,
+        };
+        let lines = match relayed {
+            Some(it) => {
+                let line = to_ansi(&crate::view::thread_view::relay_line(it, is_agent(it), width));
+                if after_line { vec![line] } else { vec![String::new(), line] }
+            }
+            None => stream.row_ansi(&view, &row, width),
+        };
+        after_line = relayed.is_some();
+        for line in lines {
             out.push_str(&line);
             out.push_str("\r\n");
         }
     }
-    Some(out)
+    out
 }
 
 /// How many rows a printed line takes in a pane `cols` wide: its width as
@@ -784,7 +804,6 @@ fn last_item(row: &Row) -> Option<usize> {
     match row {
         Row::Prose(i) | Row::Choice(i) | Row::Thought(i) | Row::Changes(i) | Row::Tool { idx: i, .. } => Some(*i),
         Row::Fold(v) => v.last().copied(),
-        Row::Quiet { after, idxs } => idxs.last().copied().or(*after),
     }
 }
 
@@ -793,23 +812,30 @@ fn position(item: &ThreadItem) -> (i64, i64, String) {
     (item.at_ms, item.seq, item.session_id.clone())
 }
 
-/// A row can go to scrollback once nothing in it will change: not the last row
-/// while an agent works, no running tool or streaming text, no open approval.
-fn is_settled(row: &Row, items: &[ThreadItem], last: bool, working: bool) -> bool {
-    if last && working {
-        return false;
-    }
+/// More calls can still join a run at the end of a decluttered thread: one
+/// of its agents is alive, and has done nothing else since.
+fn run_goes_on(v: &ThreadView, row: &Row) -> bool {
+    let Row::Fold(run) = row else { return false };
+    let items = &v.data.items;
+    run.iter().any(|&call| {
+        let is_live = v.data.live_sessions.iter().any(|s| s.id == items[call].session_id);
+        is_live && !items[call + 1..].iter().any(|later| crate::thread::ends_run(items, &[call], later))
+    })
+}
+
+/// A row can go to scrollback once nothing in it will change: no running
+/// tool or streaming text, no open approval.
+fn is_settled(row: &Row, v: &ThreadView) -> bool {
     // Running, unless the thread has moved on past it: then nothing the
     // stream could still show of it is coming, and holding it would hold
     // every row after it in the tail (hidden once the tail outgrows the
     // pane) until something else finally settled it.
-    let moving = |i: usize| matches!(items[i].status, Some(ItemStatus::Running | ItemStatus::Pending)) && !moved_on(items, i);
+    let moving = |i: usize| matches!(v.data.items[i].status, Some(ItemStatus::Running | ItemStatus::Pending)) && !moved_on(v, i);
     match row {
         Row::Prose(i) | Row::Thought(i) | Row::Choice(i) => !moving(*i),
         Row::Tool { idx, .. } => !moving(*idx),
         Row::Fold(v) => !v.iter().any(|i| moving(*i)),
-        // It only grows while it is the last row, which waits above.
-        Row::Changes(_) | Row::Quiet { .. } => true,
+        Row::Changes(_) => true,
     }
 }
 
@@ -818,21 +844,24 @@ fn is_settled(row: &Row, items: &[ThreadItem], last: bool, working: bool) -> boo
 /// turn, its turn's end, text or a thought after it, or, for a tool call,
 /// anything after it but another call of the same run (calls run in
 /// parallel, so a sibling call proves nothing).  Or another agent's work
-/// arrived after it, which the stream can't print before it.  A call that
+/// arrived after it, which the stream can't print before it (work the thread
+/// doesn't show is no reason).  A call that
 /// keeps running in the background, or whose last update was lost, is then
 /// frozen in scrollback as `running`; its details pane still shows it live.
 /// A prompt the owner typed or queued, and an approval the agent waits for,
 /// are not progress.
-fn moved_on(items: &[ThreadItem], i: usize) -> bool {
+fn moved_on(v: &ThreadView, i: usize) -> bool {
     use crate::model::ItemKind as K;
+    let items = &v.data.items;
     let it = &items[i];
-    items[i + 1..].iter().any(|later| {
+    (i + 1..items.len()).any(|at| {
+        let later = &items[at];
         let progress = matches!(later.kind, K::AssistantMessage | K::Thought | K::ToolCall | K::Error | K::TurnEnd);
         if !progress {
             return false;
         }
         if later.session_id != it.session_id {
-            return true;
+            return v.shows(at);
         }
         later.turn > it.turn || it.kind != K::ToolCall || later.kind != K::ToolCall
     })
@@ -971,7 +1000,7 @@ fn color(c: Color, bg: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::thread::fixtures;
+    use crate::thread::fixtures::{self, Story};
 
     fn plain(s: &str) -> String {
         // Strip SGR and OSC sequences for assertions.
@@ -1477,93 +1506,243 @@ mod tests {
         assert!(s.live_lines <= 4, "at most the pane's height less two rows: {}", s.live_lines);
     }
 
+    /// A tick of the pane, as the terminal gets it.
+    fn tick(s: &mut Stream, width: &mut WidthWatch, d: &crate::model::ThreadData) -> String {
+        let mut out = Vec::new();
+        print_tick(&mut out, s, width, &ThreadView::new("T1", d.clone())).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+    const CLEARS: &str = "\x1b[3J";
+
     #[test]
-    fn declutter_prints_one_line_for_the_work_and_off_prints_the_thread_as_before() {
-        let mut d = fixtures::data();
-        d.items[7].status = Some(ItemStatus::Allowed);
-        d.items.push(fixtures::item("a2", ItemKind::AssistantMessage, ItemBody::Text("Fixed the refresh.".into()), 9_000));
-        d.items.push(fixtures::item("e1", ItemKind::TurnEnd, ItemBody::Empty, 9_100));
+    fn declutter_prints_the_answers_and_off_prints_the_thread_as_before() {
+        let mut d = Story::team().tool("nova", "Read reader.rs").say("nova", "The buffer is never flushed.").data;
         let fresh = |d: &crate::model::ThreadData| Stream::default().frame(&ThreadView::new("T1", d.clone()), 80, 40);
-        let off = fresh(&d);
-        assert!(plain(&off).contains("Looking at the auth module first."), "{off}");
-
-        d.declutter = true;
         let on = plain(&fresh(&d));
-        assert!(on.contains("Fix the login bug") && on.contains("Fixed the refresh."), "{on}");
-        // The interim message and its five calls are one activity line.
-        assert!(on.contains("⋯ atlas  Looking at the auth module first. · 1 update · 5 tool calls"), "{on}");
-        assert!(on.lines().count() < plain(&off).lines().count(), "{on}");
-
+        assert!(on.contains("Fix the importer") && on.contains("nova has the reader, vega the exporter."), "{on}");
+        for hidden in ["Fix the reader", "Read reader.rs", "never flushed", "working"] {
+            assert!(!on.contains(hidden), "{hidden:?} isn't for you: {on}");
+        }
         d.declutter = false;
-        assert_eq!(fresh(&d), off, "off again prints the same bytes");
+        let off = fresh(&d);
+        for shown in ["Fix the reader", "Read reader.rs", "never flushed", "nova, vega are working…"] {
+            assert!(plain(&off).contains(shown), "{shown:?}: {off}");
+        }
+        // On and off again in the running pane: the same bytes as a new one.
+        let (mut s, mut w) = (Stream::default(), WidthWatch::default());
+        tick(&mut s, &mut w, &d);
+        let first = tick(&mut s, &mut w, &d);
+        d.declutter = true;
+        assert!(tick(&mut s, &mut w, &d).contains(CLEARS), "other rows show: print it all again");
+        d.declutter = false;
+        assert_eq!(tick(&mut s, &mut w, &d), first);
     }
 
     #[test]
-    fn a_quiet_line_stays_live_while_its_agent_works_and_settles_when_a_row_follows() {
-        let mut d = fixtures::data();
-        d.declutter = true;
-        d.items.truncate(7); // the owner's message, interim prose, five tool calls
-        d.agents[0].2 = crate::model::StatusState::Working;
-        let mut v = ThreadView::new("T1", d.clone());
-        let mut s = Stream::default();
-        let f1 = plain(&s.frame(&v, 80, 40));
-        assert!(f1.contains("5 tool calls"), "{f1}");
-        assert!(!s.committed.contains("quiet:u1"), "it can still grow");
-        // The turn ends with a reply: the line settles above it.
-        d.items.push(fixtures::item("a2", ItemKind::AssistantMessage, ItemBody::Text("Done.".into()), 9_000));
-        d.items.push(fixtures::item("e1", ItemKind::TurnEnd, ItemBody::Empty, 9_100));
-        d.agents[0].2 = crate::model::StatusState::Done;
-        v.set_data(d);
-        let f2 = plain(&s.frame(&v, 80, 40));
-        assert!(f2.contains("5 tool calls") && f2.contains("Done."), "{f2}");
-        assert!(s.committed.contains("quiet:u1") && s.committed.contains("a2"));
+    fn a_note_held_for_an_answer_that_never_comes_is_printed_in_its_place() {
+        // nova answers; atlas waits for vega too, so what it says is a note.
+        let story = Story::team().say("nova", "Fixed.").end("nova").answer("nova", "atlas", "Fixed.").say("atlas", "The reader is fixed.").end("atlas");
+        let (mut s, mut w) = (Stream::default(), WidthWatch::default());
+        tick(&mut s, &mut w, &story.data);
+        let first = plain(&tick(&mut s, &mut w, &story.data));
+        assert!(!first.contains("The reader is fixed."), "{first}");
+        // You write meanwhile: that is printed under what was there.
+        let story = story.you("nova", "Anything else?");
+        assert!(!tick(&mut s, &mut w, &story.data).contains(CLEARS));
+        // vega fails: atlas is not waiting any more, so its note was its answer.
+        let story = story.end_as("vega", ItemStatus::Failed);
+        let again = tick(&mut s, &mut w, &story.data);
+        assert!(again.contains(CLEARS), "it belongs above your message");
+        let again = plain(&again);
+        assert!(again.find("The reader is fixed.").unwrap() < again.find("Anything else?").unwrap(), "{again}");
+        assert_eq!(tick(&mut s, &mut w, &story.data), "", "once");
+    }
+
+    /// What is in the pane, scrollback and all, after the ticks written to it.
+    #[derive(Default)]
+    struct Pane(Vec<String>);
+
+    impl Pane {
+        fn write(&mut self, out: &str) {
+            let out = match out.rsplit_once(CLEARS) {
+                Some((_, after)) => {
+                    self.0.clear();
+                    after
+                }
+                None => out,
+            };
+            // A redraw of the tail climbs to its first line and clears down.
+            let out = match out.strip_prefix("\x1b[").and_then(|o| o.split_once("F\x1b[J")) {
+                Some((up, rest)) if up.parse::<usize>().is_ok() => {
+                    self.0.truncate(self.0.len() - up.parse::<usize>().unwrap());
+                    rest
+                }
+                _ => out,
+            };
+            self.0.extend(out.split_terminator("\r\n").map(plain));
+        }
+    }
+
+    /// The pane as a new stream prints it.
+    fn printed_anew(d: &crate::model::ThreadData) -> Vec<String> {
+        let (mut s, mut w, mut pane) = (Stream::default(), WidthWatch::default(), Pane::default());
+        (0..2).for_each(|_| pane.write(&tick(&mut s, &mut w, d)));
+        pane.0
     }
 
     #[test]
-    fn a_message_after_an_activity_line_gets_its_speakers_badge_again() {
-        // Atlas says two things in a row; the first is an update, hidden.
-        let mut d = fixtures::data();
-        d.items.truncate(2); // the owner's message, then atlas's first message
-        d.items.push(fixtures::item("a2", ItemKind::AssistantMessage, ItemBody::Text("Done: the token is refreshed.".into()), 9_000));
-        d.items.push(fixtures::item("e1", ItemKind::TurnEnd, ItemBody::Empty, 9_100));
-        // A badge line: the agent's name on a row of its own (the time follows it).
-        let badges = |out: &str| out.lines().filter(|l| l.trim_start().to_lowercase().starts_with("atlas ") && !l.contains('⋯')).count();
-        let frame = |d: &crate::model::ThreadData| plain(&Stream::default().frame(&ThreadView::new("T1", d.clone()), 80, 40));
-        assert_eq!(badges(&frame(&d)), 1, "one badge covers both while everything shows: {}", frame(&d));
-        d.declutter = true;
-        let out = frame(&d);
-        let (line, reply) = (out.find("⋯ atlas").unwrap(), out.find("Done: the token").unwrap());
-        assert_eq!(badges(&out[line..reply]), 1, "the badge sits between the activity line and the reply: {out}");
+    fn a_run_of_calls_grows_while_its_agent_works_whatever_the_others_do() {
+        let (mut s, mut w, mut pane) = (Stream::default(), WidthWatch::default(), Pane::default());
+        let mut story = Story::team().tool("nova", "Read reader.rs");
+        story.data.visibility = vec![("nova".into(), Visibility::Steps)];
+        (0..2).for_each(|_| pane.write(&tick(&mut s, &mut w, &story.data)));
+        let run = |pane: &Pane| pane.0.iter().filter(|l| l.contains("↗")).cloned().collect::<Vec<_>>();
+        assert_eq!(run(&pane), [" ↗ Read reader.rs"]);
+        // Under nova's badge: the message above it is atlas's.
+        let badge = pane.0.iter().position(|l| l.contains("↗")).map(|at| pane.0[at - 1].clone()).unwrap();
+        assert!(badge.trim_start().starts_with("nova "), "{:?}", pane.0);
+        let story = story.tool("vega", "Read exporter.rs").tool("nova", "Read rows.rs").tool("vega", "Read b.rs");
+        let next = tick(&mut s, &mut w, &story.data);
+        assert!(!next.contains(CLEARS), "only the tail is drawn again");
+        pane.write(&next);
+        assert_eq!(run(&pane), [" ↗ Read reader.rs, rows.rs · 2 calls · 2.0s"], "one run, without vega's calls");
+        // Its next turn starts another.
+        let story = story.end("nova").answer("nova", "atlas", "").you("nova", "And the docs?").tool("nova", "Read docs.md");
+        pane.write(&tick(&mut s, &mut w, &story.data));
+        assert_eq!(run(&pane).len(), 2);
+        assert_eq!(pane.0, printed_anew(&story.data));
     }
 
     #[test]
-    fn an_activity_line_with_nothing_to_quote_goes_straight_to_its_counts() {
-        // Atlas only sent another agent a message here: no prose, no tool call.
-        let mut d = fixtures::data();
-        d.declutter = true;
-        d.items.truncate(1);
-        let mut sent = fixtures::item("r1", ItemKind::UserMessage, ItemBody::Text("From atlas. Take a look.".into()), 2_000);
-        sent.relay_to = Some("Nova".into());
-        d.items.push(sent);
+    fn a_run_ends_where_its_agent_got_an_answer_that_does_not_show_again() {
+        // atlas's turn died without an end; nova's answer starts the next one.
+        let mut story = Story::team().say("nova", "Fixed.").end("nova").you("atlas", "Go on").tool("atlas", "Read a.rs").end("atlas").answer("nova", "atlas", "Fixed.");
+        let end = story.data.items.iter().rposition(|it| it.kind == ItemKind::TurnEnd).unwrap();
+        story.data.items.remove(end);
+        story.data.visibility = vec![("atlas".into(), Visibility::Steps), ("nova".into(), Visibility::Replies)];
+        let (mut s, mut w, mut pane) = (Stream::default(), WidthWatch::default(), Pane::default());
+        (0..2).for_each(|_| pane.write(&tick(&mut s, &mut w, &story.data)));
+        let story = story.tool("atlas", "Read b.rs");
+        pane.write(&tick(&mut s, &mut w, &story.data));
+        assert!(pane.0.iter().any(|l| l.contains("a.rs")) && pane.0.iter().any(|l| l.contains("b.rs")), "{:#?}", pane.0);
+        assert_eq!(pane.0, printed_anew(&story.data));
+    }
+
+    #[test]
+    fn text_an_agent_is_still_writing_is_not_cut_short_by_work_that_does_not_show() {
+        let mut story = Story::team().say("nova", "The buffer is");
+        story.data.visibility = vec![("nova".into(), Visibility::Steps)];
+        story.data.items.last_mut().unwrap().status = Some(ItemStatus::Running);
+        let (mut s, mut w, mut pane) = (Stream::default(), WidthWatch::default(), Pane::default());
+        (0..2).for_each(|_| pane.write(&tick(&mut s, &mut w, &story.data)));
+        let mut story = story.tool("vega", "Read exporter.rs");
+        pane.write(&tick(&mut s, &mut w, &story.data));
+        let writing = story.data.items.iter_mut().find(|it| it.status == Some(ItemStatus::Running)).unwrap();
+        (writing.status, writing.body) = (Some(ItemStatus::Completed), ItemBody::Text("The buffer is never flushed.".into()));
+        pane.write(&tick(&mut s, &mut w, &story.data));
+        assert_eq!(pane.0.iter().filter(|l| l.contains("The buffer is")).collect::<Vec<_>>(), [" The buffer is never flushed."]);
+    }
+
+    #[test]
+    fn a_window_sliding_into_a_run_of_calls_does_not_print_a_decluttered_thread_again() {
+        let mut story = (0..5).fold(Story::team(), |s, i| s.tool("nova", &format!("Read {i}.rs"))).say("nova", "Read them all.");
+        story.data.visibility = vec![("nova".into(), Visibility::Steps)];
+        let (mut s, mut w) = (Stream::default(), WidthWatch::default());
+        (0..2).for_each(|_| drop(tick(&mut s, &mut w, &story.data)));
+        let first_call = story.data.items.iter().position(|it| it.kind == ItemKind::ToolCall).unwrap();
+        story.data.items.remove(first_call);
+        assert_eq!(tick(&mut s, &mut w, &story.data), "");
+    }
+
+    /// Random threads at every level: what the running pane has printed, tick
+    /// by tick, is what a new pane prints.
+    #[test]
+    fn a_running_pane_holds_what_a_new_one_prints_at_every_level() {
+        const AGENTS: [&str; 3] = ["atlas", "nova", "vega"];
+        const LEVELS: [Visibility; 3] = [Visibility::Status, Visibility::Replies, Visibility::Steps];
+        for seed in 1..=20_u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut roll = |n: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % n as u64) as usize
+            };
+            let mut story = Story::team();
+            let (mut s, mut w, mut pane) = (Stream::default(), WidthWatch::default(), Pane::default());
+            tick(&mut s, &mut w, &story.data);
+            for step in 0..40 {
+                let who = AGENTS[roll(3)];
+                let is_working = story.data.agents.iter().any(|(n, _, st)| n == who && *st == axel_store::StatusState::Working);
+                let line = format!("message {step}");
+                story = match roll(12) {
+                    0 => story.you(who, &line),
+                    1 => {
+                        let level = LEVELS[roll(3)];
+                        story.data.visibility.retain(|(n, _)| n != who);
+                        story.data.visibility.push((who.into(), level));
+                        story
+                    }
+                    2 | 3 if is_working && who != "atlas" => story.say(who, &line).end(who).answer(who, "atlas", &line),
+                    2 if is_working => story.say(who, &line).end(who),
+                    4 if who != "atlas" => story.ask("atlas", who, &line),
+                    5 | 6 if is_working => story.say(who, &line),
+                    _ if is_working => story.tool(who, &format!("Read {step}.rs")),
+                    _ => story,
+                };
+                pane.write(&tick(&mut s, &mut w, &story.data));
+                let anew = printed_anew(&story.data);
+                let differs = (0..pane.0.len().max(anew.len())).find(|&i| pane.0.get(i) != anew.get(i));
+                assert_eq!(differs, None, "seed {seed}, step {step}, {:?}\n{:#?}\nanew:\n{:#?}", story.data.visibility, &pane.0[differs.unwrap_or(0).saturating_sub(3)..], &anew[differs.unwrap_or(0).saturating_sub(3)..]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_shown_message_is_printed_for_good_while_other_agents_work() {
+        let (mut s, v) = (Stream::default(), Story::team().view());
+        s.frame(&v, 80, 40);
+        assert_eq!(s.live_lines, 0, "nova and vega work, and nothing on screen can change");
+        assert_eq!(s.committed.len(), 2);
+    }
+
+    #[test]
+    fn a_speaker_coming_back_after_hidden_work_gets_its_badge_again() {
+        let d = Story::team()
+            .say("nova", "Fixed.").end("nova").answer("nova", "atlas", "Fixed.").say("atlas", "The reader is fixed.").end("atlas")
+            .say("vega", "It's fine.").end("vega").answer("vega", "atlas", "It's fine.").say("atlas", "Both done.").end("atlas")
+            .data;
+        let badges = |out: &str| out.lines().filter(|l| l.trim_start().starts_with("atlas ")).count();
         let out = plain(&Stream::default().frame(&ThreadView::new("T1", d), 80, 40));
-        assert!(out.contains("⋯ atlas  1 agent message"), "{out}");
+        assert!(out.contains("Both done."), "{out}");
+        assert_eq!(badges(&out), 2, "one over each of its messages: {out}");
+        assert!(!out.contains("\n\n\n"), "one blank line between them: {out:?}");
     }
 
     #[test]
-    fn an_activity_line_links_to_its_agents_work_in_that_stretch() {
-        let mut d = fixtures::data();
-        d.declutter = true;
-        d.items[7].status = Some(ItemStatus::Allowed);
-        let v = ThreadView::new("T1", d.clone());
-        let mut s = Stream { links: Some(crate::util::ToolsLink { thread: "T1".into(), fold: String::new(), session: "main".into(), server: None }), ..Default::default() };
-        let raw = s.frame(&v, 80, 40);
-        let link = crate::util::ActivityLink { thread: "T1".into(), after: "u1".into(), agent: "Atlas".into(), session: "main".into(), server: None };
-        assert!(raw.contains(&link.url()), "{raw:?}");
-        assert_eq!(crate::util::ActivityLink::parse(&link.url()), Some(link));
-        // What the link opens: the work, as the thread prints it with declutter off.
-        let text = plain(&activity_text(&d, "u1", "Atlas", 80).unwrap());
-        assert!(text.contains("Looking at the auth module first."), "{text}");
-        assert!(!text.contains("Fix the login bug"), "only what was held back: {text}");
-        assert_eq!(activity_text(&d, "nowhere", "Atlas", 80), None);
+    fn a_transcript_is_the_agents_own_words_and_a_line_for_each_message_it_got() {
+        let brief = "Fix the reader\n\nThe last row is lost when the file has no newline.";
+        let report = "Reader fixed.\n\nThe buffer is flushed at the end now.";
+        let story = Story::new(&["atlas", "nova", "vega"]).you("atlas", "Fix the importer").ask("atlas", "nova", brief).end("atlas")
+            .tool("nova", "Read reader.rs").ask("nova", "vega", "Is the exporter yours?\n\nI need its row type.").say("nova", report).end("nova").answer("nova", "atlas", report)
+            .say("atlas", "One of two is in.").end("atlas");
+        // As `load_agent_work` picks them.
+        let of = |who: &str| {
+            let mut d = story.data.clone();
+            d.items.retain(|it| it.session_id == format!("S-{who}") || it.agent.as_ref().is_some_and(|(n, _)| n == who));
+            plain(&activity_text(&d, who, 80))
+        };
+        let nova = of("nova");
+        assert!(nova.contains(" ← atlas: Fix the reader ") && !nova.contains("The last row is lost"), "{nova}");
+        assert!(nova.contains("Read reader.rs") && nova.contains("I need its row type."), "what it did and sent, in full: {nova}");
+        assert!(nova.contains(" → atlas: Reader fixed. ") && nova.matches("The buffer is flushed").count() == 1, "its answer, once: {nova}");
+        let atlas = of("atlas");
+        assert!(atlas.contains("Fix the importer") && atlas.contains("The last row is lost") && atlas.contains("One of two is in."), "{atlas}");
+        assert!(atlas.contains(" ← nova: Reader fixed. ") && !atlas.contains("The buffer is flushed"), "{atlas}");
+        // Nobody else's badge is in it.
+        for (text, other) in [(&nova, "atlas"), (&nova, "vega"), (&atlas, "nova"), (&atlas, "vega")] {
+            assert!(!text.lines().any(|l| l.trim_start().starts_with(&format!("{other} "))), "{other}: {text}");
+        }
+        assert!(nova.lines().chain(atlas.lines()).all(|l| crate::util::text_width(l) < 80) && !nova.contains("\n\n\n"), "{nova}");
     }
 }

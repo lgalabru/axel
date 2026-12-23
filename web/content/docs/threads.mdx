@@ -105,3 +105,34 @@ the history.
 - **The dashboard**: every open thread and agent with live state, tokens and a sparkline.
   It adapts to its size, from a small corner HUD to a full grid.
 - **`axel thread show <id>`**: projects, participants, sessions and recent messages, as text.
+
+## Declutter
+
+With several agents on a thread, most of what they write is for each other. A thread with
+two or more agents is therefore decluttered: you read the agent you talk to, and the others
+are statuses on the line above your message.
+
+```text
+─ · atlas  ◐ nova  ! vega needs you ─ nova: Read reader.rs ─
+› ↑↓ and Enter answer · a message goes to atlas
+```
+
+`◐` works, `·` waits, `✓` is done, `!` needs you, `×` stopped.
+
+- **What you read**: your messages, the answers to them, and every question, permission and
+  error. When atlas asks nova and vega for help, you read atlas's answer once both have
+  reported back. What atlas says until then is its status.
+- **What the others did**: **Tab** goes to the agents. The one you're on shows what it was
+  asked and its latest steps. **Enter** opens its transcript in a pane: all it did and said,
+  and a line for each message it got. To write to it, type.
+- **More of one agent**: on an agent, **Space** also shows its replies in the thread: the last
+  message of each turn it finishes (`nova+`). Again, and you see every step: all it is asked,
+  says and does, as it happens (`nova++`). Once more, and it is only a status. The line of
+  keys, `Space status +replies ++steps`, lights the one it is at. This holds for the thread
+  you're in.
+- **Everything**: **Ctrl+O** shows the whole thread, and declutters it again. Nothing is ever
+  removed, and the agents see the thread the same either way.
+- **When**: in the thread controls (**Ctrl+D**, then **d**), **w** chooses whether threads with
+  two or more agents, all threads or none are decluttered by themselves.
+
+See the [keys](/docs/keys#on-the-agents).

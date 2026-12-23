@@ -12,7 +12,7 @@ use axel_i18n::t;
 
 use crate::attach::parse_dropped_paths;
 use crate::input::TextInput;
-use crate::model::{ItemBody, ItemKind, ItemStatus, RuntimeMode, ThreadData, ThreadItem};
+use crate::model::{ItemBody, ItemKind, ItemStatus, RuntimeMode, ThreadData, ThreadItem, Visibility};
 
 /// Prompts sent from this view kept for ↑ history: the store holds the rest,
 /// and the thread view reads its newest 500 items anyway.
@@ -67,20 +67,22 @@ pub enum Entry {
 /// Group items into timeline entries: `TurnEnd` is dropped (unless it
 /// carries the turn's change line) and every run of consecutive `ToolCall`
 /// items becomes one [`Entry::Fold`].
-impl Entry {
-    /// The same entry of a slice that starts `by` items into the whole.
-    fn offset(self, by: usize) -> Entry {
-        match self {
-            Entry::Item(i) => Entry::Item(i + by),
-            Entry::Fold(v) => Entry::Fold(v.into_iter().map(|i| i + by).collect()),
-        }
-    }
+pub fn group_items(items: &[ThreadItem]) -> Vec<Entry> {
+    group_shown(items, |_| true)
 }
 
-pub fn group_items(items: &[ThreadItem]) -> Vec<Entry> {
+/// [`group_items`] of the items `shows` picks.  A run goes on past the ones
+/// it doesn't, unless they are its own agent's: the run ended there.
+fn group_shown(items: &[ThreadItem], shows: impl Fn(usize) -> bool) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut run: Vec<usize> = Vec::new();
     for (i, it) in items.iter().enumerate() {
+        if !shows(i) {
+            if ends_run(items, &run, it) {
+                out.push(Entry::Fold(std::mem::take(&mut run)));
+            }
+            continue;
+        }
         if it.kind == ItemKind::ToolCall {
             run.push(i);
             continue;
@@ -98,6 +100,12 @@ pub fn group_items(items: &[ThreadItem]) -> Vec<Entry> {
     out
 }
 
+/// Whether `it` is where the run of calls `run` ends for one of its agents:
+/// anything it did but another call.  A message still in its queue isn't.
+pub(crate) fn ends_run(items: &[ThreadItem], run: &[usize], it: &ThreadItem) -> bool {
+    it.kind != ItemKind::ToolCall && !is_queued(it) && run.iter().any(|&call| items[call].session_id == it.session_id)
+}
+
 /// What a visible timeline row is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
@@ -113,10 +121,6 @@ pub enum Row {
     Tool { idx: usize, fold_first: usize },
     /// The change line under a turn: files, lines added and removed.
     Changes(usize),
-    /// What a decluttered thread holds back between two rows it shows
-    /// (RFD 0008): hidden messages and tool calls, as one line.  `after` is
-    /// the last item shown before them, `None` at the top of the window.
-    Quiet { after: Option<usize>, idxs: Vec<usize> },
 }
 
 impl Row {
@@ -125,22 +129,8 @@ impl Row {
         match self {
             Row::Prose(i) | Row::Choice(i) | Row::Thought(i) | Row::Tool { idx: i, .. } | Row::Changes(i) => items[*i].id.clone(),
             Row::Fold(v) => format!("fold:{}", items[v[0]].id),
-            Row::Quiet { after, .. } => quiet_key(items, *after),
         }
     }
-}
-
-/// The key of the held-back stretch after item `after`.  By what it follows,
-/// not what it holds: it grows while agents work, and its first item leaves
-/// the window sooner or later.
-fn quiet_key(items: &[ThreadItem], after: Option<usize>) -> String {
-    format!("quiet:{}", quiet_anchor(items, after))
-}
-
-/// What names a held-back stretch outside this process (a link, a command):
-/// the id of the item it follows, or `top`.
-pub fn quiet_anchor(items: &[ThreadItem], after: Option<usize>) -> &str {
-    after.map_or("top", |i| items[i].id.as_str())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +141,9 @@ pub enum Focus {
     Attachments,
     /// Selection in the queued-messages strip (only while messages are queued).
     Queue,
+    /// Selection among the agents on the strip (only while the thread is
+    /// decluttered): see [`crate::strip`].
+    Agents,
 }
 
 /// What the last [`ThreadAction::Send`] was, so its reply can be applied.
@@ -204,6 +197,11 @@ pub enum ThreadAction {
     StartSwarm { command: String },
     /// Ctrl+O: switch declutter on or off for the thread (RFD 0008).
     Declutter(bool),
+    /// Space on an agent: show its messages on this decluttered thread, or
+    /// only its status.
+    Visibility { agent: String, to: Visibility },
+    /// ↑ on an agent: everything it did on the thread.
+    OpenWork { agent: String },
 }
 
 /// Where composer text goes.
@@ -249,10 +247,16 @@ pub fn dispatch(text: &str, data: &ThreadData) -> Dispatch {
 }
 
 /// The live managed session a message without a mention goes to: the one
-/// whose agent replied most recently, else the newest (the list is newest first).
+/// whose agent last spoke to you, else the one you last wrote to, else the
+/// newest (the list is newest first).  An agent talking to another agent, or
+/// to itself while it works, takes nothing over.
 pub fn reply_target(data: &ThreadData) -> Option<&crate::model::LiveSession> {
+    let spoke = |s: &crate::model::LiveSession| {
+        let written = data.sent.iter().filter(|m| m.from.is_none() && m.session_id == s.id).map(|m| m.at_ms).max();
+        (s.last_reply_at, written)
+    };
     data.live_sessions.iter().filter(|s| s.managed).fold(None, |best: Option<&crate::model::LiveSession>, s| match best {
-        Some(b) if b.last_reply_at >= s.last_reply_at => Some(b),
+        Some(b) if spoke(b) >= spoke(s) => Some(b),
         _ => Some(s),
     })
 }
@@ -323,6 +327,25 @@ pub struct ThreadView {
     pub update_hint: Option<String>,
     /// Agent suggestions for the `@name` being typed in the composer.
     pub mention: crate::mention::MentionMenu,
+    /// Which agent on the strip is selected.
+    pub(crate) strip: crate::strip::Strip,
+    /// Moves the strip's spinner; the loop that draws advances it.
+    pub tick: usize,
+    /// The pending approval put in front of you by picking its agent on the
+    /// strip; otherwise the oldest one is.
+    front_choice: Option<String>,
+    /// The status only tells what a key just did: the next key clears it.
+    status_is_note: bool,
+    /// What [`crate::declutter`] makes of `data`, worked out when it changes.
+    seen: Seen,
+}
+
+/// See [`ThreadView::look_again`].
+#[derive(Clone, Debug, Default)]
+struct Seen {
+    /// Per item, whether the thread draws it.
+    shown: Vec<bool>,
+    crew: crate::declutter::Crew,
 }
 
 impl ThreadView {
@@ -354,7 +377,13 @@ impl ThreadView {
             compose_only: false,
             update_hint: None,
             mention: crate::mention::MentionMenu::default(),
+            strip: crate::strip::Strip::default(),
+            tick: 0,
+            front_choice: None,
+            status_is_note: false,
+            seen: Seen::default(),
         };
+        v.look_again();
         v.cursor = v.rows().len().saturating_sub(1);
         v
     }
@@ -364,11 +393,40 @@ impl ThreadView {
         self.composer_width = usize::from(width.saturating_sub(2)).max(1);
     }
 
+    /// The pane's width, as last reported by the terminal layout.
+    pub(crate) fn pane_width(&self) -> usize {
+        self.composer_width.saturating_add(2)
+    }
+
+    /// Work out again what a decluttered thread shows, after `data` changed:
+    /// drawing asks for it row by row.
+    fn look_again(&mut self) {
+        self.seen = if self.data.declutter {
+            Seen { shown: crate::declutter::shown(&self.data), crew: crate::declutter::crew(&self.data) }
+        } else {
+            Seen::default()
+        };
+        if self.focus == Focus::Agents && self.crew().is_empty() {
+            self.focus = Focus::Composer;
+        }
+    }
+
+    /// Whether the thread draws item `i`.
+    pub(crate) fn shows(&self, i: usize) -> bool {
+        self.seen.shown.get(i).copied().unwrap_or(true)
+    }
+
+    /// The agents on the strip; nobody while the thread isn't decluttered.
+    pub(crate) fn crew(&self) -> &crate::declutter::Crew {
+        &self.seen.crew
+    }
+
     /// Replace the snapshot. Keeps the cursor on the same row key unless following.
     pub fn set_data(&mut self, data: ThreadData) {
         let old_rows = self.rows();
         let key = old_rows.get(self.cursor).map(|r| r.key(&self.data.items));
         self.data = data;
+        self.look_again();
         self.choice_checked.retain(|id,checked| {
             let Some(it)=self.data.items.iter().find(|it|&it.id==id && it.status==Some(ItemStatus::Pending)) else {return false};
             let ItemBody::Choice {options,multiple:Some(_),..}=&it.body else {return false};
@@ -420,44 +478,21 @@ impl ThreadView {
     /// Visible rows derived from the items, the fold state and declutter.
     pub fn rows(&self) -> Vec<Row> {
         let items = &self.data.items;
-        if !self.data.declutter {
-            return self.rows_of(&group_items(items));
+        if self.data.declutter {
+            // What waits in a queue has no row, and comes back when it is read.
+            return self.rows_of(&group_shown(items, |i| self.shows(i) && !is_queued(&items[i])));
         }
-        // Decluttered: runs of shown items draw as ever, and the work
-        // between two of them is one quiet line.
-        let shown = crate::declutter::shown(&self.data);
-        let mut rows = Vec::new();
-        let mut after: Option<usize> = None;
-        let mut i = 0;
-        while i < items.len() {
-            let start = i;
-            while i < items.len() && shown[i] == shown[start] {
-                i += 1;
-            }
-            let drawn = |range: std::ops::Range<usize>| {
-                self.rows_of(&group_items(&items[range.clone()]).into_iter().map(|e| e.offset(range.start)).collect::<Vec<_>>())
-            };
-            if shown[start] {
-                let run = drawn(start..i);
-                // Shown items that draw nothing (a turn's end) don't split the
-                // work around them: it stays one stretch, after the same row.
-                if !run.is_empty() {
-                    after = Some(i - 1);
-                }
-                rows.extend(run);
-            } else if self.expanded.contains(&quiet_key(items, after)) {
-                // Opened in place (Space on its line): the work itself.
-                rows.extend(drawn(start..i));
-            } else {
-                let idxs: Vec<usize> = (start..i).filter(|&k| crate::declutter::counts(&items[k])).collect();
-                match rows.last_mut() {
-                    Some(Row::Quiet { idxs: held, .. }) => held.extend(idxs),
-                    _ if idxs.is_empty() => {}
-                    _ => rows.push(Row::Quiet { after, idxs }),
-                }
-            }
-        }
-        rows
+        self.rows_of(&group_items(items))
+    }
+
+    /// The tool calls, by id, of the run that starts with the call `first`,
+    /// as the thread folds them; `None` when no run starts there.
+    pub fn run_from(&self, first: &str) -> Option<Vec<&str>> {
+        let id = |i: &usize| self.data.items[*i].id.as_str();
+        self.rows().iter().find_map(|r| match r {
+            Row::Fold(calls) if id(&calls[0]) == first => Some(calls.iter().map(id).collect()),
+            _ => None,
+        })
     }
 
     /// The rows `entries` draw as.
@@ -490,55 +525,13 @@ impl ThreadView {
         rows
     }
 
-    /// Whether a decluttered thread hides the item right before `i` (turn
-    /// ends aside): the row above `i` is then an activity line.
-    pub fn follows_hidden(&self, i: usize) -> bool {
-        if !self.data.declutter {
-            return false;
-        }
-        let Some(prev) = self.data.items[..i].iter().rposition(|it| it.kind != ItemKind::TurnEnd) else { return false };
-        !crate::declutter::shown(&self.data)[prev]
-    }
-
-    /// What declutter holds back right now: the quiet lines, summed.
-    pub fn hidden(&self) -> crate::declutter::Quiet {
-        let idxs: Vec<usize> = self
-            .rows()
-            .into_iter()
-            .flat_map(|r| match r {
-                Row::Quiet { idxs, .. } => idxs,
-                _ => Vec::new(),
-            })
-            .collect();
-        crate::declutter::quiet(&self.data, &idxs)
-    }
-
-    /// The newest stretch declutter holds back: where it sits, and each
-    /// agent's activity in it.  What the thread controls' declutter step shows.
-    pub fn activity(&self) -> Option<(String, crate::declutter::Quiet)> {
-        self.rows().into_iter().rev().find_map(|r| match r {
-            Row::Quiet { after, idxs } => Some((quiet_anchor(&self.data.items, after).to_string(), crate::declutter::quiet(&self.data, &idxs))),
-            _ => None,
-        })
-    }
-
-    /// The items declutter holds back of `agent` in the stretch named
-    /// `anchor` (see [`quiet_anchor`]): its work there and what it was sent,
-    /// whether or not the thread is decluttered right now.  Empty when the
-    /// stretch has left the window.
-    pub fn held_back(data: &ThreadData, anchor: &str, agent: &str) -> Vec<ThreadItem> {
-        let mut data = data.clone();
-        data.declutter = true;
-        let view = ThreadView::new(&data.thread_id.clone(), data);
-        let items = &view.data.items;
-        let Some((first, last)) = view.rows().into_iter().find_map(|r| match r {
-            Row::Quiet { after, idxs } if quiet_anchor(items, after) == anchor => Some((*idxs.first()?, *idxs.last()?)),
-            _ => None,
-        }) else {
-            return Vec::new();
-        };
-        let shown = crate::declutter::shown(&view.data);
-        (first..=last).filter(|&i| !shown[i] && crate::declutter::is_work_of(&items[i], agent)).map(|i| items[i].clone()).collect()
+    /// The item drawn before item `i` (turn ends aside), and whether the
+    /// thread hides others between the two.  A message still in its queue is
+    /// neither: it gets its place when it is read.
+    pub(crate) fn drawn_before(&self, i: usize) -> (Option<usize>, bool) {
+        let before = || (0..i).rev().filter(|&k| self.data.items[k].kind != ItemKind::TurnEnd && !is_queued(&self.data.items[k]));
+        let prev = before().find(|&k| self.shows(k));
+        (prev, before().next() != prev)
     }
 
     /// Ctrl+O: switch declutter.  The rows change at once; the store, which
@@ -547,16 +540,32 @@ impl ThreadView {
         let key = self.current_row().map(|r| r.key(&self.data.items));
         let on = !self.data.declutter;
         self.data.declutter = on;
+        self.look_again();
+        self.clamp_queue_sel();
         let rows = self.rows();
         let last = rows.len().saturating_sub(1);
         self.cursor = if self.follow { last } else { key.and_then(|k| rows.iter().position(|r| r.key(&self.data.items) == k)).unwrap_or(last).min(last) };
         self.set_status(if on { t!("declutter on · ^O shows everything") } else { t!("declutter off") });
+        self.status_is_note = true;
         ThreadAction::Declutter(on)
     }
 
-    /// Indices of queued prompts, oldest first.
+    /// Show the next level of `agent` on the decluttered thread, and after
+    /// everything only its status again.  As with the switch, the store
+    /// follows through the action.
+    pub(crate) fn next_visibility(&mut self, agent: &str) -> ThreadAction {
+        let to = crate::declutter::visibility(&self.data, agent).next();
+        self.data.visibility.retain(|(n, _)| !n.eq_ignore_ascii_case(agent));
+        self.data.visibility.push((agent.to_string(), to));
+        self.look_again();
+        ThreadAction::Visibility { agent: agent.to_string(), to }
+    }
+
+    /// Indices of queued prompts, oldest first.  Decluttered, only people's:
+    /// what agents send each other is their work.
     pub fn queued(&self) -> Vec<usize> {
-        self.data.items.iter().enumerate().filter(|(_, it)| is_queued(it)).map(|(i, _)| i).collect()
+        let counts = |it: &ThreadItem| is_queued(it) && !(self.data.declutter && it.agent.is_some());
+        self.data.items.iter().enumerate().filter(|(_, it)| counts(it)).map(|(i, _)| i).collect()
     }
 
     fn clamp_queue_sel(&mut self) {
@@ -567,19 +576,78 @@ impl ThreadView {
         }
     }
 
-    /// Whether a permission/question is waiting for an answer.  Sending a message
-    /// then declines it and redirects the agent (t3code's behaviour): the
-    /// prompt goes out as a steer, and the host's cancel rejects the request.
+    /// Whether the agent the composer's text would reach waits for an answer.
+    /// Sending the message then declines what it asks and redirects it
+    /// (t3code's behaviour): the prompt goes out as a steer, and the host's
+    /// cancel rejects the request.  What another agent asks stays open, and
+    /// interrupts nobody.
     pub fn awaiting_answer(&self) -> bool {
-        self.data.items.iter().any(|it| matches!(it.kind, ItemKind::Permission | ItemKind::Question) && it.status == Some(ItemStatus::Pending))
+        matches!(dispatch(&self.composer.text(), &self.data), Dispatch::Prompt { session_id, .. } if self.session_asks_you(&session_id))
     }
 
-    /// The first pending permission/question, as an item index.
+    fn session_asks_you(&self, session_id: &str) -> bool {
+        self.data.items.iter().any(|it| matches!(it.kind, ItemKind::Permission | ItemKind::Question) && it.status == Some(ItemStatus::Pending) && it.session_id == session_id)
+    }
+
+    /// The pending permission/question to answer, as an item index: the one
+    /// you picked on the strip, else the oldest.
     pub fn pending_choice(&self) -> Option<usize> {
-        self.data
-            .items
-            .iter()
-            .position(|it| matches!(it.kind, ItemKind::Permission | ItemKind::Question) && it.status == Some(ItemStatus::Pending))
+        let pending = |it: &ThreadItem| matches!(it.kind, ItemKind::Permission | ItemKind::Question) && it.status == Some(ItemStatus::Pending);
+        let items = &self.data.items;
+        self.front_choice
+            .as_ref()
+            .and_then(|id| items.iter().position(|it| it.id == *id && pending(it)))
+            .or_else(|| items.iter().position(pending))
+    }
+
+    /// What `agent` waits for you to answer, as an item index.
+    pub(crate) fn asks_you(&self, agent: &str) -> Option<usize> {
+        self.data.items.iter().position(|it| {
+            matches!(it.kind, ItemKind::Permission | ItemKind::Question)
+                && it.status == Some(ItemStatus::Pending)
+                && it.agent.as_ref().is_some_and(|(n, _)| n.eq_ignore_ascii_case(agent))
+        })
+    }
+
+    /// Bring what `agent` waits for you to answer to the front, and go there.
+    /// False when it asks nothing.
+    pub(crate) fn go_to_question(&mut self, agent: &str) -> bool {
+        let Some(i) = self.asks_you(agent) else { return false };
+        self.focus = Focus::Composer;
+        self.front_choice = Some(self.data.items[i].id.clone());
+        if !self.composer.is_empty() {
+            self.set_status(t!("send or clear your message to answer {agent}", agent = agent));
+            self.status_is_note = true;
+        }
+        true
+    }
+
+    /// Go to the message box with a message to `agent` begun, and what it
+    /// asks you in front: the message declines that.  What you had typed
+    /// stays to whom it was.
+    pub(crate) fn write_to(&mut self, agent: &str) {
+        self.focus = Focus::Composer;
+        if self.composer.is_empty() {
+            self.go_to_question(agent);
+            self.composer.set_text(&format!("@{agent} "));
+        }
+    }
+
+    /// How the agent the composer's text would reach is doing, whatever the
+    /// other agents do.
+    fn target_state(&self) -> Option<crate::model::StatusState> {
+        let name = self.target()?;
+        self.data.agents.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&name)).map(|(_, _, st)| *st)
+    }
+
+    /// It works on a turn: the message goes into it.
+    pub fn target_is_working(&self) -> bool {
+        self.target_state() == Some(crate::model::StatusState::Working)
+    }
+
+    /// It is mid-turn, working or waiting for you: there is a turn to interrupt.
+    pub fn target_is_busy(&self) -> bool {
+        matches!(self.target_state(), Some(crate::model::StatusState::Working | crate::model::StatusState::Blocked))
     }
 
     /// Keys for the composer-only pane.  With an empty composer and a pending
@@ -731,7 +799,6 @@ impl ThreadView {
         let from_cursor = self.current_row().map(|r| match r {
             Row::Prose(i) | Row::Choice(i) | Row::Thought(i) | Row::Tool { idx: i, .. } | Row::Changes(i) => self.data.items[i].session_id.clone(),
             Row::Fold(v) => self.data.items[v[0]].session_id.clone(),
-            Row::Quiet { idxs, .. } => idxs.first().map(|i| self.data.items[*i].session_id.clone()).unwrap_or_default(),
         });
         from_cursor.filter(|s| !s.is_empty()).or_else(|| self.data.live_sessions.first().map(|s| s.id.clone()))
     }
@@ -739,12 +806,14 @@ impl ThreadView {
     pub fn set_status(&mut self, s: impl Into<String>) {
         self.status = Some(s.into());
         self.status_is_error = false;
+        self.status_is_note = false;
     }
 
     /// A status that reports a failure: the footer shows it in red.
     pub fn set_error(&mut self, s: impl Into<String>) {
         self.status = Some(s.into());
         self.status_is_error = true;
+        self.status_is_note = false;
     }
 
     /// Called by the app with the host's reply to the last send.
@@ -826,6 +895,8 @@ impl ThreadView {
             Err(e) => Some(t!("error: {message}", message = e)),
         };
         self.status_is_error = failed && !was_edit;
+        self.status_is_note = false;
+        self.look_again();
         self.clamp_queue_sel();
     }
 
@@ -839,12 +910,20 @@ impl ThreadView {
                 }
             }
             // Pasted text keeps its line breaks.
-            None => self.composer.paste(text),
+            None => {
+                if let Some(agent) = crate::strip::on_agent(self) {
+                    self.write_to(&agent);
+                }
+                self.composer.paste(text);
+            }
         }
         self.focus = Focus::Composer;
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> ThreadAction {
+        if std::mem::take(&mut self.status_is_note) {
+            self.status = None;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('p') {
             return ThreadAction::OpenDirectory;
         }
@@ -865,6 +944,15 @@ impl ThreadView {
             let names = self.mention_names();
             if self.mention.handle_key(key, &mut self.composer, &names) {
                 self.hist_pos = None;
+                return ThreadAction::None;
+            }
+            // Tab on an `@name` is always about the name, never a way out of
+            // the message box: one typed in full gets its space, one that
+            // nobody has stays as it is.
+            if key.code == KeyCode::Tab && key.modifiers.is_empty() && let Some((at, typed)) = self.composer.mention_at_cursor() {
+                if let Some((name, _)) = names.iter().find(|(n, _)| n.eq_ignore_ascii_case(&typed)) {
+                    self.composer.complete_mention(at, name);
+                }
                 return ThreadAction::None;
             }
         }
@@ -888,8 +976,8 @@ impl ThreadView {
                 self.composer_vertical(key, false);
                 return ThreadAction::None;
             }
-            KeyCode::Up if self.focus != Focus::Queue => return self.move_cursor(-1),
-            KeyCode::Down if self.focus != Focus::Queue => return self.move_cursor(1),
+            KeyCode::Up if !matches!(self.focus, Focus::Queue | Focus::Agents) => return self.move_cursor(-1),
+            KeyCode::Down if !matches!(self.focus, Focus::Queue | Focus::Agents) => return self.move_cursor(1),
             KeyCode::PageUp => return self.move_cursor(-10),
             KeyCode::PageDown => return self.move_cursor(10),
             // Shift+Tab cycles the live session's runtime mode (Claude Code's binding).
@@ -908,6 +996,7 @@ impl ThreadView {
             Focus::Composer => self.key_composer(key),
             Focus::Attachments => self.key_attachments(key),
             Focus::Queue => self.key_queue(key),
+            Focus::Agents => crate::strip::handle_key(self, key),
             Focus::Timeline => self.key_timeline(key),
         }
     }
@@ -922,14 +1011,16 @@ impl ThreadView {
         }
     }
 
-    /// Tab: composer → attachments → queue → timeline, skipping empty stops.
+    /// Tab: composer → attachments → queue → agents → timeline, skipping empty stops.
     fn next_focus(&mut self) {
-        let order = [Focus::Composer, Focus::Attachments, Focus::Queue, Focus::Timeline];
+        let order = [Focus::Composer, Focus::Attachments, Focus::Queue, Focus::Agents, Focus::Timeline];
         let has_queue = !self.queued().is_empty();
+        let has_agents = !self.crew().is_empty();
         let compose_only = self.compose_only;
         let available = |f: Focus| match f {
             Focus::Attachments => !self.attachments.is_empty(),
             Focus::Queue => has_queue,
+            Focus::Agents => has_agents,
             Focus::Timeline => !compose_only,
             Focus::Composer => true,
         };
@@ -937,7 +1028,10 @@ impl ThreadView {
         // Bounded: the composer is always available, so a lap finds a stop.
         let i = (1..=order.len()).map(|step| (cur + step) % order.len()).find(|&i| available(order[i])).expect("the composer is always available");
         self.focus = order[i];
-        if compose_only && self.focus == Focus::Composer && !has_queue && self.attachments.is_empty() {
+        if self.focus == Focus::Agents {
+            self.strip.enter();
+        }
+        if compose_only && self.focus == Focus::Composer && !has_queue && !has_agents && self.attachments.is_empty() {
             self.set_status(t!("nothing to browse · scroll the message pane or click a tool-call link"));
         }
         self.attach_sel = self.attach_sel.min(self.attachments.len().saturating_sub(1));
@@ -967,11 +1061,24 @@ impl ThreadView {
         ThreadAction::None
     }
 
-    /// The managed session whose mode the prompt shows and Shift+Tab changes
-    /// (the newest live one).
-    /// The session the composer talks to (and Shift+Tab switches the mode of).
+    /// The live session of the agent the composer shows as the one it writes
+    /// to: what Shift+Tab, Ctrl+L and the footer are about.  While nobody
+    /// live is named, the one a message without a mention goes to.
     pub fn mode_session(&self) -> Option<&crate::model::LiveSession> {
-        reply_target(&self.data)
+        let named = match dispatch(&self.addressed(), &self.data) {
+            Dispatch::Prompt { session_id, .. } => self.data.live_sessions.iter().find(|s| s.id == session_id),
+            _ => None,
+        };
+        named.or_else(|| reply_target(&self.data))
+    }
+
+    /// The composer's text, as far as it says whom it is for: with nothing
+    /// typed, the agent you are on, on the strip.
+    fn addressed(&self) -> String {
+        match crate::strip::on_agent(self) {
+            Some(agent) if self.composer.is_empty() => format!("@{agent}"),
+            _ => self.composer.text(),
+        }
     }
 
     /// Agents an `@name` can name: the thread's, then every other local agent.
@@ -995,7 +1102,7 @@ impl ThreadView {
 
     /// Who the composer's text would reach (see [`target_label`]).
     pub fn target(&self) -> Option<String> {
-        target_label(&self.composer.text(), &self.data)
+        target_label(&self.addressed(), &self.data)
     }
 
     /// Shift+Tab: next runtime mode, in Claude Code's order
@@ -1004,11 +1111,11 @@ impl ThreadView {
         if self.sending {
             return ThreadAction::None;
         }
-        let Some(i) = self.data.live_sessions.iter().position(|s| s.managed) else {
+        let target = self.mode_session().map(|s| s.id.clone());
+        let Some(s) = self.data.live_sessions.iter_mut().find(|s| Some(&s.id) == target.as_ref()) else {
             self.set_status(t!("no managed session to switch modes on"));
             return ThreadAction::None;
         };
-        let s = &mut self.data.live_sessions[i];
         let next = match s.mode {
             RuntimeMode::Supervised => RuntimeMode::Edits,
             RuntimeMode::Edits => RuntimeMode::Plan,
@@ -1059,6 +1166,7 @@ impl ThreadView {
             return ThreadAction::None;
         }
         let it = self.data.items.remove(i);
+        self.look_again();
         let text = match &it.body {
             ItemBody::Text(t) => t.clone(),
             _ => String::new(),
@@ -1312,11 +1420,6 @@ impl ThreadView {
                 }
                 true
             }
-            // The work it stands for, in place; Shift+Space folds it back.
-            Some(Row::Quiet { after, .. }) => {
-                self.expanded.insert(quiet_key(&self.data.items, after));
-                true
-            }
             Some(Row::Tool { idx, .. }) => {
                 let id = self.data.items[idx].id.clone();
                 if !self.expanded_tools.remove(&id) {
@@ -1453,7 +1556,7 @@ impl ThreadView {
         };
         match dispatch(&composer_text, &self.data) {
             Dispatch::Prompt { session_id, text } => {
-                let redirect = self.awaiting_answer();
+                let redirect = self.session_asks_you(&session_id);
                 let steer = steer || redirect;
                 remember(self);
                 self.composer.clear();
@@ -1507,14 +1610,14 @@ impl ThreadView {
                 }
                 let enter = if self.awaiting_answer() {
                     t!("decline & redirect")
-                } else if self.is_busy() {
+                } else if self.target_is_working() {
                     // Into the running turn: the agent reads it at its next step.
                     t!("send into turn")
                 } else {
                     t!("send")
                 };
                 let mut v = vec![("Enter", enter)];
-                if self.is_busy() {
+                if self.target_is_busy() {
                     v.push(("^S", t!("interrupt & send")));
                 } else if queued {
                     v.push(("^S", t!("send queued")));
@@ -1534,22 +1637,39 @@ impl ThreadView {
                 if self.compose_only && self.mode_session().is_some() {
                     v.push(("^L", t!("log")));
                 }
-                v.push(("^O", if self.data.declutter { t!("show all") } else { t!("declutter") }));
+                let declutter = ("^O", if self.data.declutter { t!("show all") } else { t!("declutter") });
+                let tab = if !self.attachments.is_empty() {
+                    Some(("Tab", t!("attachments")))
+                } else if queued {
+                    Some(("Tab", t!("queue")))
+                } else if !self.crew().is_empty() {
+                    Some(("Tab", t!("agents")))
+                } else {
+                    (!self.compose_only).then(|| ("Tab", t!("timeline keys")))
+                };
+                if !self.crew().is_empty() && self.composer.is_empty() {
+                    // The way to the agents, where a narrow footer still
+                    // shows it: only answering one comes first.
+                    let first = usize::from(self.compose_only && self.pending_choice().is_some());
+                    v.splice(first..first, tab.into_iter().chain([declutter]));
+                    if !self.compose_only {
+                        v.push(("PgUp", t!("scroll")));
+                    }
+                    v.push(("Esc", if self.compose_only { t!("close") } else { t!("dashboard") }));
+                    return v;
+                }
+                v.push(declutter);
                 if !self.compose_only {
                     v.push(("PgUp", t!("scroll")));
                 }
-                if !self.attachments.is_empty() {
-                    v.push(("Tab", t!("attachments")));
-                } else if queued {
-                    v.push(("Tab", t!("queue")));
-                } else if !self.compose_only {
-                    v.push(("Tab", t!("timeline keys")));
-                }
+                v.extend(tab);
                 v.push(("Esc", if self.compose_only { t!("close") } else { t!("dashboard") }));
                 v
             }
             Focus::Attachments => vec![("←→", t!("select")), ("⌫", t!("remove")), ("Esc", t!("back"))],
             Focus::Queue => vec![("↑↓", t!("select")), ("Enter", t!("send now")), ("e", t!("edit")), ("x", t!("remove")), ("Esc", t!("back"))],
+            // What Enter, Space and ↑ do is said over the strip.
+            Focus::Agents => vec![("←→", t!("agent")), ("Esc", t!("back"))],
             Focus::Timeline => vec![
                 ("Space", t!("expand")),
                 ("⇧Space", t!("fold all")),
@@ -1567,8 +1687,8 @@ impl ThreadView {
 #[doc(hidden)]
 pub mod fixtures {
     use super::*;
-    use crate::model::{ChoiceOption, LiveSession};
-    use axel_store::AgentColor;
+    use crate::model::{ChoiceOption, LiveSession, Relay, Sent};
+    use axel_store::{AgentColor, StatusState};
 
     pub fn item(id: &str, kind: ItemKind, body: ItemBody, at_ms: i64) -> ThreadItem {
         ThreadItem {
@@ -1610,6 +1730,163 @@ pub mod fixtures {
             },
             at_ms,
         )
+    }
+
+    /// A thread told step by step: who asked whom, who said what.  Each
+    /// agent has one live managed session, and the thread is decluttered.
+    #[derive(Clone)]
+    pub struct Story {
+        pub data: ThreadData,
+        /// Whether hosts record what a relayed message is.
+        pub marks_relays: bool,
+        /// Whether a turn's end starts the next message waiting, at once.
+        pub starts_queued: bool,
+        at: i64,
+        turns: HashMap<String, i64>,
+    }
+
+    impl Story {
+        pub fn new(agents: &[&str]) -> Story {
+            let colors = [AgentColor::Purple, AgentColor::Blue, AgentColor::Orange, AgentColor::Green];
+            let session = |name: &&str| LiveSession { id: format!("S-{name}"), agent_name: name.to_string(), managed: true, started_at: 1, mode: RuntimeMode::Autopilot, host: None, last_reply_at: None };
+            let colored: Vec<_> = agents.iter().enumerate().map(|(i, n)| (n.to_string(), Some(colors[i % colors.len()]))).collect();
+            Story {
+                data: ThreadData {
+                    thread_id: "T1".into(),
+                    title: "Importer".into(),
+                    agents: colored.iter().map(|(n, c)| (n.clone(), *c, StatusState::Idle)).collect(),
+                    known_agents: colored,
+                    live_sessions: agents.iter().map(session).collect(),
+                    last_agent_name: agents.first().map(|n| n.to_string()),
+                    declutter: true,
+                    ..Default::default()
+                },
+                marks_relays: true,
+                starts_queued: true,
+                at: 0,
+                turns: HashMap::new(),
+            }
+        }
+
+        fn state(&mut self, who: &str) -> &mut StatusState {
+            &mut self.data.agents.iter_mut().find(|(n, _, _)| n == who).expect("an agent of the story").2
+        }
+
+        fn is_busy(&mut self, who: &str) -> bool {
+            matches!(self.state(who), StatusState::Working | StatusState::Blocked)
+        }
+
+        pub fn later(mut self, ms: i64) -> Story {
+            self.at += ms;
+            self.data.now_ms = self.at;
+            self
+        }
+
+        /// Record an item of `who`'s session, in its current turn.
+        fn push(&mut self, who: &str, kind: ItemKind, status: ItemStatus, body: ItemBody) -> &mut ThreadItem {
+            self.at += 1_000;
+            self.data.now_ms = self.at;
+            let color = self.data.known_agents.iter().find(|(n, _)| n == who).and_then(|(_, c)| *c);
+            let mut it = item(&format!("i{}", self.at), kind, body, self.at);
+            it.session_id = format!("S-{who}");
+            it.agent = Some((who.to_string(), color));
+            it.turn = self.turns.get(who).copied().unwrap_or(0);
+            it.status = Some(status);
+            self.data.items.push(it);
+            self.data.items.last_mut().expect("just pushed")
+        }
+
+        fn message(mut self, from: Option<&str>, to: &str, relay: Option<Relay>, text: &str) -> Story {
+            let starts = relay != Some(Relay::Note) && !self.is_busy(to);
+            // A person's message goes into a running turn; an agent's waits.
+            let queued = !starts && matches!(relay, Some(Relay::Ask | Relay::Answer));
+            if starts {
+                *self.turns.entry(to.to_string()).or_default() += 1;
+                *self.state(to) = StatusState::Working;
+            }
+            let sender = from.map(|f| (f.to_string(), self.data.known_agents.iter().find(|(n, _)| n == f).and_then(|(_, c)| *c)));
+            let status = if queued { ItemStatus::Pending } else { ItemStatus::Completed };
+            let marks = self.marks_relays || relay == Some(Relay::Note);
+            let it = self.push(to, ItemKind::UserMessage, status, ItemBody::Text(text.into()));
+            it.agent = sender;
+            it.relay_to = from.map(|_| to.to_string());
+            let sent = Sent {
+                id: it.id.clone(),
+                session_id: it.session_id.clone(),
+                turn: it.turn,
+                at_ms: it.at_ms,
+                to: to.into(),
+                from: from.map(str::to_string),
+                relay: relay.filter(|_| marks),
+                queued,
+                text: text.into(),
+            };
+            self.data.sent.push(sent);
+            self
+        }
+
+        pub fn you(self, to: &str, text: &str) -> Story {
+            self.message(None, to, None, text)
+        }
+        pub fn ask(self, from: &str, to: &str, text: &str) -> Story {
+            self.message(Some(from), to, Some(Relay::Ask), text)
+        }
+        pub fn answer(self, from: &str, to: &str, text: &str) -> Story {
+            self.message(Some(from), to, Some(Relay::Answer), text)
+        }
+        pub fn note(self, from: &str, to: &str, text: &str) -> Story {
+            self.message(Some(from), to, Some(Relay::Note), text)
+        }
+        pub fn say(mut self, who: &str, text: &str) -> Story {
+            self.push(who, ItemKind::AssistantMessage, ItemStatus::Completed, ItemBody::Text(text.into()));
+            self
+        }
+        pub fn tool(mut self, who: &str, title: &str) -> Story {
+            let body = tool("t", title, "read", 0).body;
+            self.push(who, ItemKind::ToolCall, ItemStatus::Completed, body);
+            self
+        }
+        /// `who` asks you for permission, and waits.
+        pub fn wants(mut self, who: &str, prompt: &str) -> Story {
+            let option = |id: &str, label: &str| ChoiceOption { id: id.into(), label: label.into(), exclusive: false };
+            let body = ItemBody::Choice { prompt: prompt.into(), options: vec![option("allow_once", "Allow once"), option("reject", "Reject")], chosen: None, multiple: None };
+            self.push(who, ItemKind::Permission, ItemStatus::Pending, body);
+            *self.state(who) = StatusState::Blocked;
+            self
+        }
+
+        /// `who`'s turn ends, and the next message waiting for it starts another.
+        pub fn end(self, who: &str) -> Story {
+            self.end_as(who, ItemStatus::Completed)
+        }
+        pub fn end_as(mut self, who: &str, status: ItemStatus) -> Story {
+            self.push(who, ItemKind::TurnEnd, status, ItemBody::Empty);
+            *self.state(who) = if status == ItemStatus::Failed { StatusState::Error } else { StatusState::Done };
+            let Some(next) = self.data.sent.iter().position(|m| m.queued && m.to == who).filter(|_| self.starts_queued) else { return self };
+            // As the host does: the waiting copy goes, the turn records it anew.
+            let m = self.data.sent.remove(next);
+            self.data.items.retain(|it| it.id != m.id);
+            let relay = m.relay.or(Some(Relay::Ask));
+            self.message(m.from.as_deref(), who, relay, &m.text)
+        }
+
+        /// The usual case: you ask atlas, which hands two parts out and ends
+        /// its turn while they work.
+        pub fn team() -> Story {
+            Story::new(&["atlas", "nova", "vega"])
+                .you("atlas", "Fix the importer")
+                .ask("atlas", "nova", "Fix the reader")
+                .ask("atlas", "vega", "Check the exporter")
+                .say("atlas", "nova has the reader, vega the exporter.")
+                .end("atlas")
+        }
+
+        pub fn view(&self) -> ThreadView {
+            let mut v = ThreadView::new("T1", self.data.clone());
+            v.compose_only = true;
+            v.set_composer_width(60);
+            v
+        }
     }
 
     /// Two prose items, five tool calls, one pending permission.
@@ -1658,7 +1935,9 @@ pub mod fixtures {
             live_sessions: vec![LiveSession { id: "S1".into(), agent_name: "Atlas".into(), managed: true, started_at: 1, mode: RuntimeMode::Autopilot, host: None, last_reply_at: None }],
             last_agent_name: Some("Atlas".into()),
             declutter: false,
-            declutter_levels: Vec::new(),
+            visibility: Vec::new(),
+            sent: Vec::new(),
+            now_ms: 10_000,
         }
     }
 }
@@ -2511,22 +2790,19 @@ mod tests {
         let mut v = ThreadView::new("T1", finished());
         let items = v.data.items.clone();
         let cluttered = v.rows();
-        assert_eq!(v.hidden(), crate::declutter::Quiet::default());
 
         assert_eq!(v.handle_key(ctrl_o), ThreadAction::Declutter(true));
-        // Your message, one line for the work, the approval still waiting, the reply.
-        assert_eq!(
-            v.rows(),
-            vec![Row::Prose(0), Row::Quiet { after: Some(0), idxs: vec![1, 2, 3, 4, 5, 6] }, Row::Choice(7), Row::Prose(8)]
-        );
-        let hidden = v.hidden();
-        assert_eq!((hidden.hidden().updates, hidden.hidden().tool_calls), (1, 5));
-        assert_eq!(v.cursor, 3, "following: the cursor stays on the newest row");
+        // Your message, the approval still waiting, the reply.
+        assert_eq!(v.rows(), vec![Row::Prose(0), Row::Choice(7), Row::Prose(8)]);
+        assert_eq!(v.cursor, 2, "following: the cursor stays on the newest row");
         assert!(v.pending_choice().is_some(), "the approval is still answerable");
+        assert_eq!(v.status.as_deref(), Some("declutter on · ^O shows everything"));
 
         assert_eq!(v.handle_key(ctrl_o), ThreadAction::Declutter(false));
         assert_eq!(v.rows(), cluttered, "off shows exactly what it showed before");
         assert_eq!(v.data.items, items, "switching changes no item");
+        v.handle_key(key(KeyCode::Left));
+        assert_eq!(v.status, None, "what a switch says goes with the next key");
     }
 
     #[test]
@@ -2540,44 +2816,36 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_line_is_keyed_by_the_row_before_it() {
-        let mut d = finished();
-        d.declutter = true;
-        let v = ThreadView::new("T1", d.clone());
-        let quiet = v.rows().into_iter().find(|r| matches!(r, Row::Quiet { .. })).unwrap();
-        assert_eq!(quiet.key(&v.data.items), "quiet:u1");
-        // More hidden work arrives: the same line, grown.
-        d.items.insert(2, fixtures::tool("t0", "Read Cargo.toml", "read", 2_500));
-        let v = ThreadView::new("T1", d.clone());
-        let grown = v.rows().into_iter().find(|r| matches!(r, Row::Quiet { .. })).unwrap();
-        assert_eq!(grown.key(&v.data.items), "quiet:u1");
-        // The top of the window has nothing before it.
-        d.items.remove(0);
-        let v = ThreadView::new("T1", d);
-        assert_eq!(v.rows()[0].key(&v.data.items), "quiet:top");
-    }
-
-    #[test]
-    fn space_on_a_quiet_line_opens_the_work_in_place_and_shift_space_folds_it_back() {
-        let mut d = finished();
-        d.declutter = true;
+    fn shift_tab_switches_the_mode_the_footer_shows() {
+        // The newest session is nova's; you talk to atlas.
+        let mut d = Story::team().data;
+        d.live_sessions.rotate_left(1);
         let mut v = ThreadView::new("T1", d);
-        v.handle_key(key(KeyCode::Tab)); // timeline focus
-        v.cursor = 1;
-        assert!(matches!(v.current_row(), Some(Row::Quiet { .. })));
-        v.handle_key(key(KeyCode::Char(' ')));
-        // The interim message and its run of tool calls, where the line was.
-        assert_eq!(v.rows(), vec![Row::Prose(0), Row::Prose(1), Row::Fold(vec![2, 3, 4, 5, 6]), Row::Choice(7), Row::Prose(8)]);
-        v.handle_key(shift_space());
-        assert!(matches!(v.rows()[1], Row::Quiet { .. }));
+        let talking_to = v.mode_session().unwrap().id.clone();
+        assert_eq!(talking_to, "S-atlas");
+        let ThreadAction::Send { session_id, cmd: SendCommand::SetMode { .. } } = v.handle_key(key(KeyCode::BackTab)) else { panic!("it sets a mode") };
+        assert_eq!(session_id, talking_to);
     }
 
     #[test]
-    fn held_back_is_an_agents_work_in_one_stretch_whether_or_not_declutter_is_on() {
-        let d = finished(); // declutter off
-        let ids = |items: Vec<ThreadItem>| items.into_iter().map(|it| it.id).collect::<Vec<_>>();
-        assert_eq!(ids(ThreadView::held_back(&d, "u1", "atlas")), ["a1", "t1", "t2", "t3", "t4", "t5"]);
-        assert!(ThreadView::held_back(&d, "u1", "nova").is_empty(), "nothing of an agent that wasn't there");
-        assert!(ThreadView::held_back(&d, "gone", "atlas").is_empty(), "a stretch that left the window");
+    fn a_message_goes_to_who_spoke_to_you_last_else_to_who_you_wrote_to_last() {
+        let mut d = Story::team().data;
+        d.live_sessions.reverse();
+        assert_eq!(reply_target(&d).unwrap().agent_name, "atlas", "nobody has answered yet: the one you wrote to");
+        d.live_sessions.iter_mut().find(|s| s.agent_name == "vega").unwrap().last_reply_at = Some(5);
+        assert_eq!(reply_target(&d).unwrap().agent_name, "vega");
+        d.sent.clear();
+        d.live_sessions.iter_mut().for_each(|s| s.last_reply_at = None);
+        assert_eq!(reply_target(&d).unwrap().agent_name, "vega", "with nothing to go by, the newest session");
+    }
+
+    #[test]
+    fn what_agents_send_each_other_is_not_in_your_queue_while_decluttered() {
+        // Both answers wait for atlas, which you put back to work.
+        let story = Story::team().you("atlas", "Also the docs").answer("nova", "atlas", "Reader fixed");
+        assert!(story.view().queued().is_empty());
+        let mut d = story.data;
+        d.declutter = false;
+        assert_eq!(ThreadView::new("T1", d).queued().len(), 1);
     }
 }

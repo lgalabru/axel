@@ -37,7 +37,8 @@ can you review src/auth.rs for the token refresh bug? …
 When terra's message starts opus's turn, opus just answers. When that turn ends, its last
 message goes back to terra by itself, as terra's next prompt, and you see it on the thread
 as it happens. Terra is told you've already seen it, so it carries on with its task
-instead of repeating it to you. An answer that comes back is never answered in turn, so
+instead of repeating it to you. On a [decluttered](/docs/threads#declutter) thread you don't see
+it, so terra is told to report to you once it has every answer it needs. An answer that comes back is never answered in turn, so
 two agents can't keep a conversation going on their own, and it never summons anyone.
 
 Agents are also told to:

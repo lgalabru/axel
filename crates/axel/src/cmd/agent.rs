@@ -16,8 +16,8 @@ pub fn run(cmd: AgentCommand) -> Result<()> {
         AgentCommand::New { name, runs, harness, model, claude_config_dir, effort, skills, prompt, color, runtime_mode, host, policy } => {
             new_agent(&ctx, NewArgs { name, runs, harness, model, claude_config_dir, effort, skills, prompt, color, runtime_mode, host, policy })
         }
-        AgentCommand::Edit { name, runs, model, claude_config_dir, inherit_claude_config, effort, declutter, name_to, skills, prompt, color, runtime_mode, host, policy } => {
-            edit_agent(&ctx, EditArgs { name, runs, model, claude_config_dir, inherit_claude_config, effort, declutter, name_to, skills, prompt, color, runtime_mode, host, policy })
+        AgentCommand::Edit { name, runs, model, claude_config_dir, inherit_claude_config, effort, name_to, skills, prompt, color, runtime_mode, host, policy } => {
+            edit_agent(&ctx, EditArgs { name, runs, model, claude_config_dir, inherit_claude_config, effort, name_to, skills, prompt, color, runtime_mode, host, policy })
         }
         AgentCommand::Ls { json } => list(&ctx, json),
         AgentCommand::Show { name } => show(&ctx, &name),
@@ -54,7 +54,6 @@ struct EditArgs {
     claude_config_dir: Option<String>,
     inherit_claude_config: bool,
     effort: Option<EffortArg>,
-    declutter: Option<crate::cli::DeclutterArg>,
     name_to: Option<String>,
     skills: Option<String>,
     prompt: Option<String>,
@@ -96,7 +95,7 @@ fn new_agent(ctx: &Ctx, args: NewArgs) -> Result<()> {
 }
 
 fn edit_agent(ctx: &Ctx, args: EditArgs) -> Result<()> {
-    let EditArgs { name, runs, model, claude_config_dir, inherit_claude_config, effort, declutter, name_to, skills, prompt, color, runtime_mode, host, policy } = args;
+    let EditArgs { name, runs, model, claude_config_dir, inherit_claude_config, effort, name_to, skills, prompt, color, runtime_mode, host, policy } = args;
     if super::policy::caller_agent().is_some() {
         bail!("agents can't edit agents; ask the owner to run this");
     }
@@ -140,9 +139,6 @@ fn edit_agent(ctx: &Ctx, args: EditArgs) -> Result<()> {
     if let Some(host_id) = host_id {
         ctx.store.set_agent_host(&a.pubkey, host_id.as_deref())?;
     }
-    if let Some(level) = declutter {
-        ctx.store.set_agent_declutter(&a.pubkey, level.into())?;
-    }
     if let Some(profile) = new_profile {
         profile.save(&a.pubkey)?;
     } else if inherit_claude_config {
@@ -153,7 +149,6 @@ fn edit_agent(ctx: &Ctx, args: EditArgs) -> Result<()> {
     print_policy(ctx, &p);
     print_effort(&a.harness, a.effort);
     print_host(ctx, &a.pubkey)?;
-    print_declutter(ctx, &a.pubkey)?;
     Ok(())
 }
 
@@ -214,7 +209,6 @@ fn show(ctx: &Ctx, name: &str) -> Result<()> {
     }
     print_effort(&a.harness, a.effort);
     print_host(ctx, &a.pubkey)?;
-    print_declutter(ctx, &a.pubkey)?;
     let spent = ctx.store.agent_spend_since(&a.pubkey, axel_store::local_day_start())?;
     println!("{}", t!("spent today: ${spent} (estimated; managed sessions don't report usage yet)", spent = format!("{spent:.2}")));
     if let Some(tag) = &a.auth_tag {
@@ -397,14 +391,6 @@ fn print_effort(harness: &Harness, effort: Option<Effort>) {
             println!("  {}", t!("warning: {warning}", warning = warning));
         }
     }
-}
-
-/// What a decluttered thread shows of the agent, when the owner set it.
-fn print_declutter(ctx: &Ctx, agent: &str) -> Result<()> {
-    if let Some(level) = ctx.store.agent_declutter(agent)? {
-        println!("  {}", t!("declutter  {level}", level = level));
-    }
-    Ok(())
 }
 
 fn parse_skills(s: &str) -> Vec<String> {

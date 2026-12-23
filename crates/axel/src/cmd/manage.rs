@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use axel_i18n::t;
-use axel_store::{SessionFilter, SessionState, StatusState};
+use axel_store::{SessionFilter, SessionState, StatusState, Visibility};
 use axel_tui::ThreadOp;
-use axel_tui::manage::{DeclutterData, LevelSource, ManageData, Outcome, SessionRow, SessionStatus, run_manage_with};
+use axel_tui::manage::{DeclutterData, ManageData, Outcome, SessionRow, SessionStatus, run_manage_with};
 
 use super::Ctx;
 
@@ -52,19 +52,8 @@ pub fn run(thread: &str) -> Result<()> {
 fn declutter(ctx: &Ctx, thread_id: &str) -> Result<DeclutterData> {
     let owner = ctx.owner()?.public().to_base58();
     let thread = axel_tui::load_thread_data(&ctx.store, &owner, thread_id)?;
-    let agents = ctx.store.list_agents()?;
-    let source_of = |name: &str| -> LevelSource {
-        let Some(a) = agents.iter().find(|a| a.name.eq_ignore_ascii_case(name)) else { return LevelSource::Default };
-        // An unreadable row reads as unset: the level shown is still the one applied.
-        if ctx.store.thread_agent_declutter(thread_id, &a.pubkey).ok().flatten().is_some() {
-            LevelSource::Thread
-        } else if ctx.store.agent_declutter(&a.pubkey).ok().flatten().is_some() {
-            LevelSource::Agent
-        } else {
-            LevelSource::Default
-        }
-    };
-    Ok(axel_tui::manage::declutter_data(&thread, source_of))
+    let switched = ctx.store.thread_declutter(thread_id)?.is_some();
+    Ok(axel_tui::manage::declutter_data(&thread, switched, ctx.store.declutter_when()?))
 }
 
 /// The agent named `name`, whatever its case.
@@ -117,27 +106,26 @@ pub(super) fn act(ctx: &Ctx, thread_id: &str, outcome: &Outcome) -> Result<Optio
             t!("renamed to {title}", title = title)
         }
         Outcome::Declutter(on) => {
-            ctx.store.set_thread_declutter(thread_id, *on)?;
+            ctx.store.set_thread_declutter(thread_id, Some(*on))?;
             if *on { t!("declutter on").into() } else { t!("declutter off").into() }
         }
-        Outcome::Level { agent, level } => {
+        Outcome::Visibility { agent, to } => {
             let a = agent_named(ctx, agent)?;
-            ctx.store.set_thread_agent_declutter(thread_id, &a.pubkey, *level)?;
-            match level {
-                Some(level) => t!("{agent}: {level} on this thread", agent = a.name, level = level),
-                None => t!("{agent}: back to its own level", agent = a.name),
+            ctx.store.set_agent_visibility(thread_id, &a.pubkey, *to)?;
+            match to {
+                Visibility::Status => t!("{agent}: only its status shows here", agent = a.name),
+                Visibility::Replies => t!("{agent}: its replies show here", agent = a.name),
+                Visibility::Steps => t!("{agent}: its every step shows here", agent = a.name),
             }
         }
-        Outcome::DefaultLevel { agent, level } => {
-            let a = agent_named(ctx, agent)?;
-            ctx.store.set_agent_declutter(&a.pubkey, Some(*level))?;
-            // The thread no longer needs to say what the agent now says itself.
-            ctx.store.set_thread_agent_declutter(thread_id, &a.pubkey, None)?;
-            t!("{agent}: {level} on every thread", agent = a.name, level = level)
+        Outcome::DeclutterWhen(when) => {
+            ctx.store.set_declutter_when(*when)?;
+            t!("on by itself: {when}", when = axel_tui::manage::when_label(*when))
         }
-        Outcome::ResetLevels => {
-            ctx.store.clear_thread_declutter(thread_id)?;
-            t!("every agent back to its own level on this thread").into()
+        Outcome::ResetDeclutter => {
+            ctx.store.clear_agent_visibility(thread_id)?;
+            ctx.store.set_thread_declutter(thread_id, None)?;
+            t!("this thread is back to the default").into()
         }
         Outcome::HardReset => {
             // Ended as a hard reset: the next summon of these agents starts a

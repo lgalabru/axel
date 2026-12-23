@@ -658,6 +658,16 @@ struct TextItem {
     text: String,
 }
 
+/// Record on a message who sent it, and whether it is an answer: the thread
+/// view tells an agent's work from its answers to the owner by that.  A
+/// person's message says nothing.
+fn mark_sender(content: &mut Value, from: Option<&Sender>) {
+    if let Some(f) = from {
+        content["from"] = json!(f.pubkey);
+        content["reply"] = json!(f.reply);
+    }
+}
+
 /// A prompt that arrived while a turn was running, persisted as a `pending`
 /// `UserMessage` item so every viewer of the thread sees it.
 struct Queued {
@@ -1617,9 +1627,7 @@ impl<W: Write> Host<W> {
         self.ensure_room_to_queue()?;
         let paths = attach::attachment_paths(&files);
         let mut content = json!({ "text": text, "attachments": paths, "queued": true });
-        if let Some(f) = &from {
-            content["from"] = json!(f.pubkey);
-        }
+        mark_sender(&mut content, from.as_ref());
         let item = self.push(ItemKind::UserMessage, Some(ItemStatus::Pending), None, content)?;
         let q = Queued {
             item_id: item.id.clone(),
@@ -1965,15 +1973,14 @@ impl<W: Write> Host<W> {
         // view must not wait for repository I/O to acknowledge what was typed.
         let paths = attach::attachment_paths(&files);
         let mut content = json!({ "text": text, "attachments": paths });
-        if let Some(f) = &from {
-            content["from"] = json!(f.pubkey);
-        }
+        mark_sender(&mut content, from.as_ref());
         if let Err(e) = self.push(ItemKind::UserMessage, Some(ItemStatus::Completed), None, content) {
             self.store_failed(&e);
         }
         // The thread shows the message as written; the agent also reads who
         // wrote it, and first what it missed on the thread.
-        let framed = from.as_ref().map_or_else(|| text.clone(), |f| f.frame(&text));
+        // What the owner sees of the answer is up to how they read the thread.
+        let framed = from.as_ref().map_or_else(|| text.clone(), |f| f.frame(&text, self.store.is_decluttered(&self.cfg.thread_id).unwrap_or(false)));
         let catch_up = self.catch_up();
         self.seen_through = Some(chrono::Utc::now().timestamp_millis());
         let wire_text = crate::catchup::prepend(catch_up.as_deref(), &framed);

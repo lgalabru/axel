@@ -14,13 +14,16 @@ use serde_json::Value;
 
 use crate::model::{
     AgentRow, ChoiceOption, DashAgentRow, DashboardData, InboxData, ItemBody, ItemKind, ItemStatus, LiveSession, MessageRow,
-    NewAgentSpec, ProjectRow, RequestKind, RequestRow, StatusRow, ThreadData, ThreadItem, ThreadRow, TokensPanel,
+    NewAgentSpec, ProjectRow, Relay, RequestKind, RequestRow, Sent, StatusRow, ThreadData, ThreadItem, ThreadRow, TokensPanel, Visibility,
 };
 use crate::util::bucket_series;
 
 /// The newest items a thread view reads: the window docs/CONTRACTS.md names
 /// for the thread view. Older items stay in the store.
 const THREAD_ITEMS_MAX: usize = 500;
+/// How many messages, answers and turn ends a decluttered thread reads: what
+/// it shows of a thread is spread thin among the work.
+const THREAD_TALK_MAX: usize = 1_000;
 /// Messages listed on the inbox screen, which has the whole screen for them.
 const INBOX_MESSAGES_MAX: usize = 50;
 /// Messages on the dashboard, where they share the screen with threads and agents.
@@ -603,7 +606,7 @@ fn changes_body(c: &axel_store::TurnChanges) -> ItemBody {
     ItemBody::Changes { files: c.files.len(), authored: c.authored(), added, removed, between_turns: c.between_turns }
 }
 
-pub fn load_thread(store: &Store, owner_pk: &str, thread_id: &str, _now: i64) -> Result<ThreadData> {
+pub fn load_thread(store: &Store, owner_pk: &str, thread_id: &str, now: i64) -> Result<ThreadData> {
     let mut names = Names::new(store, owner_pk)?;
     let statuses: HashMap<String, axel_store::Status> =
         store.statuses().map_err(se)?.into_iter().map(|s| (s.session_id.clone(), s)).collect();
@@ -625,26 +628,34 @@ pub fn load_thread(store: &Store, owner_pk: &str, thread_id: &str, _now: i64) ->
         None => session_agents(&sessions),
     };
     let agents = agent_states(&mut names, &agent_pks, &sessions, &statuses);
-    let mut live_sessions = live_sessions(store, &mut names, &sessions, &agent_pks)?;
+    let live_sessions = live_sessions(store, &mut names, &sessions, &agent_pks)?;
     let last_agent_name = sessions.iter().find(|s| agent_pks.contains(&s.agent_pubkey)).map(|s| names.name(&s.agent_pubkey));
 
-    let (mut items, sessions_with_items) = local_items(store, &mut names, thread_id, &by_id)?;
+    let declutter = store.is_decluttered(thread_id).map_err(se)?;
+    let visibility = store.agent_visibility(thread_id).map_err(se)?;
+    let mut stored = store.thread_items(thread_id, THREAD_ITEMS_MAX).map_err(se)?;
+    if declutter {
+        // Agents at work fill the newest items with tool calls: read what was
+        // said much further back than they reach.
+        let known: HashSet<String> = stored.iter().map(|it| it.id.clone()).collect();
+        stored.extend(store.thread_talk(thread_id, THREAD_TALK_MAX).map_err(se)?.into_iter().filter(|it| !known.contains(&it.id)));
+        // The calls, too, of agents whose work shows: all of them back to the
+        // same moment, however busy the others are.
+        let in_full: Vec<&str> = visibility.iter().filter(|(_, v)| *v == Visibility::Steps).map(|(agent, _)| agent.as_str()).collect();
+        if !in_full.is_empty() {
+            let known: HashSet<String> = stored.iter().map(|it| it.id.clone()).collect();
+            stored.extend(store.agent_items(thread_id, &in_full, THREAD_ITEMS_MAX).map_err(se)?.into_iter().filter(|it| !known.contains(&it.id)));
+        }
+    }
+    let (mut items, sessions_with_items) = local_items(&mut names, stored, &by_id);
     turn_items(store, &mut names, thread_id, &by_id, sessions_with_items, &mut items)?;
     items.sort_by_key(|i| (i.at_ms, i.seq));
-    // Who spoke last decides where a message without a mention goes.
-    for live in &mut live_sessions {
-        live.last_reply_at = items.iter().filter(|i| i.session_id == live.id && i.kind == ItemKind::AssistantMessage).map(|i| i.at_ms).max();
-    }
 
     let known_agents = store.list_agents().map_err(se)?.into_iter().map(|a| (a.name, a.color)).collect();
-    let declutter = store.thread_declutter(thread_id).map_err(se)?;
-    // Every agent's level on this thread: the thread's, else its own, else the default.
-    let mut declutter_levels = Vec::new();
-    for pk in &agent_pks {
-        declutter_levels.push((names.name(pk), store.effective_declutter(thread_id, pk).map_err(se)?));
-    }
+    let visibility = visibility.iter().map(|(pk, v)| (names.name(pk), *v)).collect();
+    let sent = sent_messages(store, &mut names, thread_id, &by_id)?;
     let session_statuses = live_sessions.iter().filter_map(|session| statuses.get(&session.id).cloned()).collect();
-    Ok(ThreadData {
+    let mut data = ThreadData {
         thread_id: thread_id.to_string(),
         title,
         agents,
@@ -657,41 +668,74 @@ pub fn load_thread(store: &Store, owner_pk: &str, thread_id: &str, _now: i64) ->
         last_agent_name,
         known_agents,
         declutter,
-        declutter_levels,
-    })
+        visibility,
+        sent,
+        now_ms: now.saturating_mul(1000),
+    };
+    // Who last spoke to you decides where a message without a mention goes.
+    let parts = crate::declutter::parts(&data);
+    let ThreadData { items, live_sessions, .. } = &mut data;
+    for live in live_sessions {
+        live.last_reply_at = items.iter().zip(&parts).filter(|(i, part)| **part == crate::declutter::Part::Reply && i.session_id == live.id).map(|(i, _)| i.at_ms).max();
+    }
+    Ok(data)
+}
+
+/// The thread as `agent` (by name) worked on it: its sessions' items with
+/// the messages it sent, as far back as the store hands out at once.
+pub fn load_agent_work(store: &Store, owner_pk: &str, thread_id: &str, agent: &str, now: i64) -> Result<ThreadData> {
+    let mut data = load_thread(store, owner_pk, thread_id, now)?;
+    let Some(a) = store.list_agents().map_err(se)?.into_iter().find(|a| a.name.eq_ignore_ascii_case(agent)) else {
+        anyhow::bail!("{}", t!("no agent named {name}", name = format!("{agent:?}")));
+    };
+    let sessions = store.list_sessions(SessionFilter { thread_id: Some(thread_id.to_string()), ..Default::default() }).map_err(se)?;
+    let by_id: HashMap<String, &Session> = sessions.iter().map(|s| (s.id.clone(), s)).collect();
+    let stored = store.agent_items(thread_id, &[&a.pubkey], THREAD_ITEMS_MAX).map_err(se)?;
+    data.items = local_items(&mut Names::new(store, owner_pk)?, stored, &by_id).0;
+    data.declutter = false;
+    Ok(data)
+}
+
+/// Every message sent into a session of the thread, oldest first.
+fn sent_messages(store: &Store, names: &mut Names, thread_id: &str, by_id: &HashMap<String, &Session>) -> Result<Vec<Sent>> {
+    let heads = store.message_heads(thread_id).map_err(se)?;
+    Ok(heads
+        .into_iter()
+        .filter_map(|m| {
+            let to = names.name(&by_id.get(&m.session_id)?.agent_pubkey);
+            let relay = m.from.as_ref().and(match (m.fyi, m.reply) {
+                (true, _) => Some(Relay::Note),
+                (false, Some(true)) => Some(Relay::Answer),
+                (false, Some(false)) => Some(Relay::Ask),
+                (false, None) => None,
+            });
+            Some(Sent {
+                to,
+                from: m.from.map(|pk| names.name(&pk)),
+                relay,
+                queued: m.status == Some(axel_store::ItemStatus::Pending),
+                id: m.id,
+                session_id: m.session_id,
+                turn: m.turn,
+                at_ms: m.at,
+                text: m.text,
+            })
+        })
+        .collect())
 }
 
 /// Switch declutter on or off for `thread_id` (RFD 0008): every view of the
 /// thread on this machine follows at its next read.
 pub fn set_declutter(store: &Store, thread_id: &str, on: bool) -> Result<()> {
-    store.set_thread_declutter(thread_id, on).map_err(se)
+    store.set_thread_declutter(thread_id, Some(on)).map_err(se)
 }
 
-/// Set what `thread_id` shows of the agent named `agent` while decluttered,
-/// on this thread only.  An unknown name changes nothing.
-pub fn set_thread_level(store: &Store, thread_id: &str, agent: &str, level: axel_store::Declutter) -> Result<()> {
-    // Whatever its case, as the composer takes a mention.
-    if let Some(a) = store.list_agents().map_err(se)?.into_iter().find(|a| a.name.eq_ignore_ascii_case(agent)) {
-        store.set_thread_agent_declutter(thread_id, &a.pubkey, Some(level)).map_err(se)?;
-    }
-    Ok(())
-}
-
-/// The agent `text` addresses by name: its leading `@name` (`@name@host`
-/// names the same agent).  As [`crate::thread::dispatch`] reads it.
-pub fn mentioned(text: &str) -> Option<&str> {
-    let rest = text.trim().strip_prefix('@')?;
-    let name = rest.split(char::is_whitespace).next()?;
-    let name = name.split_once('@').map_or(name, |(agent, _)| agent);
-    (!name.is_empty()).then_some(name)
-}
-
-/// The owner addressed an agent by name on a decluttered thread: from now
-/// on this thread shows everything of it (RFD 0008).
-pub fn expand_mentioned(store: &Store, thread_id: &str, text: &str) -> Result<()> {
-    match mentioned(text) {
-        Some(agent) if store.thread_declutter(thread_id).map_err(se)? => set_thread_level(store, thread_id, agent, axel_store::Declutter::Everything),
-        _ => Ok(()),
+/// How much a decluttered `thread_id` shows of the agent named `agent`.  An
+/// unknown name changes nothing.
+pub fn set_visibility(store: &Store, thread_id: &str, agent: &str, to: Visibility) -> Result<()> {
+    match store.list_agents().map_err(se)?.into_iter().find(|a| a.name.eq_ignore_ascii_case(agent)) {
+        Some(a) => store.set_agent_visibility(thread_id, &a.pubkey, to).map_err(se),
+        None => Ok(()),
     }
 }
 
@@ -749,11 +793,11 @@ fn live_sessions(store: &Store, names: &mut Names, sessions: &[Session], agent_p
         .collect())
 }
 
-/// The thread's newest local items, and the sessions they came from.
-fn local_items(store: &Store, names: &mut Names, thread_id: &str, by_id: &HashMap<String, &Session>) -> Result<(Vec<ThreadItem>, HashSet<String>)> {
+/// Stored items as the thread view reads them, and the sessions they came from.
+fn local_items(names: &mut Names, stored: Vec<axel_store::ConversationItem>, by_id: &HashMap<String, &Session>) -> (Vec<ThreadItem>, HashSet<String>) {
     let mut items: Vec<ThreadItem> = Vec::new();
     let mut sessions_with_items: HashSet<String> = HashSet::new();
-    for it in store.thread_items(thread_id, THREAD_ITEMS_MAX).map_err(se)? {
+    for it in stored {
         sessions_with_items.insert(it.session_id.clone());
         let kind = map_kind(it.kind);
         let from = it.content.get("from").and_then(|v| v.as_str());
@@ -783,7 +827,7 @@ fn local_items(store: &Store, names: &mut Names, thread_id: &str, by_id: &HashMa
             steering: it.content.get("steering").and_then(|v| v.as_bool()).unwrap_or(false),
         });
     }
-    Ok((items, sessions_with_items))
+    (items, sessions_with_items)
 }
 
 /// Turn summaries, as items, for the sessions with no local items at all.
@@ -1154,29 +1198,143 @@ mod tests {
         assert!(attachments_of(&json!({"text": "none"})).is_empty());
     }
 
-    #[test]
-    fn mentioning_an_agent_on_a_decluttered_thread_expands_it_there() {
-        use axel_store::Declutter;
-        assert_eq!(mentioned("@nova run the tests"), Some("nova"));
-        assert_eq!(mentioned("  @nova@mini\nrun them"), Some("nova"), "a host names the same agent");
-        assert_eq!(mentioned("@nova"), Some("nova"));
-        assert_eq!(mentioned("ask @nova later"), None, "only a leading mention addresses");
-        assert_eq!(mentioned("@ nobody"), None);
+    /// A thread with a lead and a helper, each with a live managed session.
+    struct Team {
+        store: Store,
+        owner: String,
+        thread: String,
+        lead: Session,
+        helper: Session,
+    }
 
-        let store = Store::open_memory().unwrap();
-        let nova = axel_identity::Keypair::generate().public().to_base58();
-        store.insert_agent(&axel_store::NewAgent { pubkey: nova.clone(), name: "nova".into(), ..Default::default() }).unwrap();
-        store.set_agent_declutter(&nova, Some(Declutter::Replies)).unwrap();
-        // Not decluttered: a mention changes nothing.
-        expand_mentioned(&store, "T1", "@nova run the tests").unwrap();
-        assert_eq!(store.thread_agent_declutter("T1", &nova).unwrap(), None);
-        store.set_thread_declutter("T1", true).unwrap();
-        expand_mentioned(&store, "T1", "no mention here").unwrap();
-        expand_mentioned(&store, "T1", "@types/node is broken").unwrap();
-        assert_eq!(store.thread_agent_declutter("T1", &nova).unwrap(), None);
-        expand_mentioned(&store, "T1", "@Nova run the tests").unwrap();
-        assert_eq!(store.effective_declutter("T1", &nova).unwrap(), Declutter::Everything);
-        assert_eq!(store.effective_declutter("T2", &nova).unwrap(), Declutter::Replies, "this thread only");
-        assert_eq!(store.agent_declutter(&nova).unwrap(), Some(Declutter::Replies), "its own level stays");
+    impl Team {
+        fn new() -> Team {
+            let store = Store::open_memory().unwrap();
+            let owner = axel_identity::Keypair::generate();
+            let thread = store.create_thread(&owner, "t", "i", None).unwrap().id;
+            let session = |name: &str| {
+                let agent = axel_identity::Keypair::generate().public().to_base58();
+                store.insert_agent(&axel_store::NewAgent { pubkey: agent.clone(), name: name.into(), ..Default::default() }).unwrap();
+                store.start_session(&owner, &axel_store::NewSession {
+                    thread_id: thread.clone(),
+                    agent_pubkey: agent,
+                    environment_id: "env".into(),
+                    environment_label: "mac".into(),
+                    project_repo_key: None,
+                    harness: axel_store::Harness::Claude,
+                    runtime_mode: axel_store::RuntimeMode::Autopilot,
+                    resumed_from: None,
+                    runtime: SessionRuntime::Managed,
+                }).unwrap()
+            };
+            let (lead, helper) = (session("atlas"), session("nova"));
+            Team { owner: owner.public().to_base58(), thread, lead, helper, store }
+        }
+
+        fn push(&self, session: &Session, turn: i64, kind: axel_store::ItemKind, content: serde_json::Value) {
+            self.store.push_item(&axel_store::NewItem {
+                session_id: session.id.clone(),
+                thread_id: self.thread.clone(),
+                turn,
+                kind,
+                status: Some(axel_store::ItemStatus::Completed),
+                ref_id: None,
+                content,
+            }).unwrap();
+        }
+
+        /// The owner asks the lead, the lead asks the helper, the helper answers it.
+        fn work(&self) {
+            use axel_store::ItemKind as K;
+            // Items of two sessions in one millisecond have no order.
+            let push = |session: &Session, turn, kind, content| {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                self.push(session, turn, kind, content);
+            };
+            push(&self.lead, 1, K::UserMessage, json!({ "text": "Fix it" }));
+            push(&self.helper, 1, K::UserMessage, json!({ "text": "Look at it", "from": self.lead.agent_pubkey, "reply": false }));
+            push(&self.lead, 1, K::AssistantMessage, json!({ "text": "nova is on it." }));
+            push(&self.lead, 1, K::TurnEnd, json!({}));
+            push(&self.helper, 1, K::ToolCall, json!({ "title": "Read a.rs" }));
+            push(&self.helper, 1, K::AssistantMessage, json!({ "text": "Found it." }));
+            push(&self.helper, 1, K::TurnEnd, json!({}));
+        }
+
+        fn load(&self) -> ThreadData {
+            load_thread(&self.store, &self.owner, &self.thread, crate::util::now_secs()).unwrap()
+        }
+    }
+
+    fn texts(d: &ThreadData, shown: &[bool]) -> Vec<String> {
+        d.items.iter().zip(shown).filter(|(_, s)| **s).filter_map(|(it, _)| match &it.body { ItemBody::Text(t) => Some(t.clone()), _ => None }).collect()
+    }
+
+    #[test]
+    fn a_thread_with_two_agents_loads_decluttered_and_knows_who_sent_what() {
+        let team = Team::new();
+        team.work();
+        let d = team.load();
+        assert!(d.declutter, "two agents, by default");
+        assert_eq!(texts(&d, &crate::declutter::shown(&d)), ["Fix it", "nova is on it."]);
+        let sent: Vec<_> = d.sent.iter().map(|s| (s.from.as_deref(), s.to.as_str(), s.relay)).collect();
+        assert_eq!(sent, [(None, "atlas", None), (Some("atlas"), "nova", Some(Relay::Ask))]);
+
+        // How much of an agent shows, and switching declutter, are this thread's.
+        set_visibility(&team.store, &team.thread, "Nova", Visibility::Replies).unwrap();
+        set_visibility(&team.store, &team.thread, "nobody", Visibility::Replies).unwrap();
+        let d = team.load();
+        assert_eq!(d.visibility, [("nova".to_string(), Visibility::Replies)]);
+        assert_eq!(texts(&d, &crate::declutter::shown(&d)), ["Fix it", "nova is on it.", "Found it."]);
+        set_declutter(&team.store, &team.thread, false).unwrap();
+        assert!(!team.load().declutter);
+    }
+
+    #[test]
+    fn a_message_goes_to_whoever_last_answered_you_not_to_whoever_wrote_last() {
+        let team = Team::new();
+        team.work();
+        // The helper's session is the newer one, and it wrote last: to the lead.
+        let d = team.load();
+        let live = |name: &str| d.live_sessions.iter().find(|s| s.agent_name == name).unwrap();
+        assert!(live("atlas").last_reply_at.is_some());
+        assert_eq!(live("nova").last_reply_at, None, "it answered atlas, not you");
+        assert_eq!(crate::thread::reply_target(&d).unwrap().agent_name, "atlas");
+        // The same with declutter off: it is about who speaks, not what shows.
+        set_declutter(&team.store, &team.thread, false).unwrap();
+        assert_eq!(crate::thread::reply_target(&team.load()).unwrap().agent_name, "atlas");
+    }
+
+    #[test]
+    fn a_decluttered_thread_reads_past_a_long_stretch_of_work() {
+        let team = Team::new();
+        team.work();
+        for i in 0..THREAD_ITEMS_MAX {
+            team.push(&team.helper, 2, axel_store::ItemKind::ToolCall, json!({ "title": format!("Read {i}.rs") }));
+        }
+        let d = team.load();
+        assert_eq!(texts(&d, &crate::declutter::shown(&d)), ["Fix it", "nova is on it."]);
+        // The lead's own calls are older than all of those, and show with
+        // everything it does.
+        team.push(&team.lead, 0, axel_store::ItemKind::ToolCall, json!({ "title": "Read lead.rs" }));
+        for i in 0..THREAD_ITEMS_MAX {
+            team.push(&team.helper, 2, axel_store::ItemKind::ToolCall, json!({ "title": format!("Read {i}.rs") }));
+        }
+        set_visibility(&team.store, &team.thread, "atlas", Visibility::Steps).unwrap();
+        let d = team.load();
+        let calls: Vec<_> = d.items.iter().zip(crate::declutter::shown(&d)).filter(|(it, s)| *s && it.kind == ItemKind::ToolCall).map(|(it, _)| it.session_id.as_str()).collect();
+        assert_eq!(calls, [team.lead.id.as_str()]);
+        set_declutter(&team.store, &team.thread, false).unwrap();
+        assert_eq!(team.load().items.len(), THREAD_ITEMS_MAX, "with declutter off, the newest items as before");
+    }
+
+    #[test]
+    fn an_agents_work_is_what_it_did_and_what_it_was_sent() {
+        let team = Team::new();
+        team.work();
+        let d = load_agent_work(&team.store, &team.owner, &team.thread, "NOVA", 0).unwrap();
+        assert!(!d.declutter);
+        let kinds: Vec<_> = d.items.iter().map(|it| it.kind).collect();
+        assert_eq!(kinds, [ItemKind::UserMessage, ItemKind::ToolCall, ItemKind::AssistantMessage, ItemKind::TurnEnd]);
+        assert!(load_agent_work(&team.store, &team.owner, &team.thread, "vega", 0).is_err());
     }
 }

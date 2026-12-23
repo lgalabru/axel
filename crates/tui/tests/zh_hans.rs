@@ -81,6 +81,7 @@ fn the_tui_speaks_simplified_chinese_within_the_width() {
     chinese();
     thread_view_with_a_pending_question();
     composer_footer();
+    agents_of_a_decluttered_thread();
     launcher();
 }
 
@@ -121,6 +122,35 @@ fn composer_footer() {
         if width >= 100 {
             assert!(footer.contains("发送"), "the key help, in Chinese, at {width}: {footer:?}");
         }
+    }
+}
+
+/// The strip, the peek and the controls step.
+fn agents_of_a_decluttered_thread() {
+    use axel_tui::manage::{ManageData, ManageView, Step, declutter_data};
+    use axel_tui::thread::fixtures::Story;
+    let story = Story::team().tool("nova", "读取 reader.rs").say("nova", "最后一行之后缓冲区从未刷新，所以会丢失一行数据").wants("vega", "运行 cargo install cargo-nextest 来安装测试工具");
+    for width in WIDTHS {
+        let mut v = story.view();
+        v.compose_only = false;
+        v.focus = axel_tui::thread::Focus::Composer;
+        v.handle_key(key(KeyCode::Tab));
+        v.handle_key(key(KeyCode::Char('2')));
+        let mut term = Terminal::new(TestBackend::new(width, HEIGHT)).unwrap();
+        term.draw(|f| thread_view::render(f, &v, 5_000)).unwrap();
+        let screen = rows(&term);
+        assert_fits(&screen, width, "agents");
+        let all = screen.join("\n");
+        for shown in ["! vega 需要你处理", "atlas 交办：Fix the reader", "从未刷新", "++步骤", "直接输入即可发给 nova"] {
+            assert!(all.contains(shown), "{shown:?} at {width}:\n{all}");
+        }
+        let mut controls = ManageView::new(ManageData { declutter: Some(declutter_data(&story.data, false, Default::default())), ..Default::default() });
+        controls.step = Step::Declutter { idx: 1 };
+        let mut term = Terminal::new(TestBackend::new(width, HEIGHT)).unwrap();
+        term.draw(|f| axel_tui::manage::render(f, &controls)).unwrap();
+        let screen = rows(&term);
+        assert_fits(&screen, width, "declutter controls");
+        assert!(screen.concat().contains("在有两个或更多智能体的话题中") && screen.concat().contains("r 重置"), "{}", screen.join("\n"));
     }
 }
 

@@ -7,6 +7,27 @@ use serde_json::Value;
 
 use crate::{ConversationItem, Error, ItemKind, ItemStatus, NewItem, Store, new_id, sql_limit};
 
+/// A message sent into a session of a thread, without its whole content
+/// ([`Store::message_heads`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageHead {
+    pub id: String,
+    pub session_id: String,
+    pub turn: i64,
+    /// Unix milliseconds.
+    pub at: i64,
+    pub status: Option<ItemStatus>,
+    /// The agent (public key) that sent it; `None` for a person.
+    pub from: Option<String>,
+    /// Whether an agent's message is its answer to one it got; `None` when
+    /// stored before hosts recorded that.
+    pub reply: Option<bool>,
+    /// A note: read, but it started no turn.
+    pub fyi: bool,
+    /// Its first 300 characters.
+    pub text: String,
+}
+
 pub(crate) const ITEM_COLS: &str =
     "id, session_id, thread_id, seq, turn, at, kind, status, ref_id, content_json";
 
@@ -206,6 +227,66 @@ impl Store {
              ORDER BY at ASC, seq ASC, session_id ASC"
         ))?;
         let rows = st.query_map(params![thread_id, sql_limit(limit)], row_item)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// [`Store::thread_items`] without tool calls and thoughts: what was said
+    /// on a thread, much further back than its newest items reach while
+    /// agents work.
+    pub fn thread_talk(&self, thread_id: &str, limit: usize) -> Result<Vec<ConversationItem>, Error> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT * FROM (
+                 SELECT {ITEM_COLS} FROM conversation_items WHERE thread_id = ?1 AND kind NOT IN (?3, ?4)
+                 ORDER BY at DESC, seq DESC, session_id DESC LIMIT ?2)
+             ORDER BY at ASC, seq ASC, session_id ASC"
+        ))?;
+        let rows = st.query_map(params![thread_id, sql_limit(limit), ItemKind::ToolCall.as_str(), ItemKind::Thought.as_str()], row_item)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The last `limit` items of the sessions of `agents` (public keys) on a
+    /// thread, with the messages they sent other agents, newest last.
+    pub fn agent_items(&self, thread_id: &str, agents: &[&str], limit: usize) -> Result<Vec<ConversationItem>, Error> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT * FROM (
+                 SELECT {ITEM_COLS} FROM conversation_items
+                 WHERE thread_id = ?1
+                   AND (session_id IN (SELECT id FROM sessions WHERE thread_id = ?1 AND agent_pubkey IN (SELECT value FROM json_each(?3)))
+                        OR (kind = ?4 AND json_extract(content_json, '$.from') IN (SELECT value FROM json_each(?3))))
+                 ORDER BY at DESC, seq DESC, session_id DESC LIMIT ?2)
+             ORDER BY at ASC, seq ASC, session_id ASC"
+        ))?;
+        let rows = st.query_map(params![thread_id, sql_limit(limit), serde_json::json!(agents).to_string(), ItemKind::UserMessage.as_str()], row_item)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Every message sent into a session of a thread, oldest first: who sent
+    /// it, which turn it went into, and how it starts.  Cheap enough to read
+    /// on each refresh, however long the thread.
+    pub fn message_heads(&self, thread_id: &str) -> Result<Vec<MessageHead>, Error> {
+        let mut st = self.conn.prepare(
+            "SELECT id, session_id, turn, at, status,
+                    json_extract(content_json, '$.from') AS sender,
+                    json_extract(content_json, '$.reply') AS reply,
+                    json_extract(content_json, '$.fyi') AS fyi,
+                    substr(json_extract(content_json, '$.text'), 1, 300) AS text
+             FROM conversation_items WHERE thread_id = ?1 AND kind = ?2
+             ORDER BY at ASC, seq ASC, session_id ASC",
+        )?;
+        let rows = st.query_map(params![thread_id, ItemKind::UserMessage.as_str()], |r| {
+            Ok(MessageHead {
+                id: r.get("id")?,
+                session_id: r.get("session_id")?,
+                turn: r.get("turn")?,
+                at: r.get("at")?,
+                // A status this build doesn't know reads as none.
+                status: r.get::<_, Option<String>>("status")?.and_then(|s| s.parse().ok()),
+                from: r.get("sender")?,
+                reply: r.get("reply")?,
+                fyi: r.get::<_, Option<bool>>("fyi")?.unwrap_or(false),
+                text: r.get::<_, Option<String>>("text")?.unwrap_or_default(),
+            })
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

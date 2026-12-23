@@ -60,10 +60,12 @@ pub fn run_compose(deps: Deps, thread_id: &str, fit: &dyn Fn(u16, u16), on_quest
         // Keep the pane as tall as the composer wants (see `PaneFit`).
         let mut pane = PaneFit::default();
         let mut watch = StateWatch::new(thread_state(&deps, thread_id));
+        let opened = Instant::now();
         loop {
             while let Ok(hint) = updates.try_recv() { v.update_hint = hint; }
             let size = terminal.size()?;
             v.set_composer_width(size.width);
+            v.tick = crate::util::spinner_tick(opened);
             let want = desired_height(&v, size.width);
             if let Some(ask) = pane.next(want, size.height, Instant::now()) {
                 fit(ask, size.height);
@@ -132,21 +134,19 @@ fn carry_out(deps: &Deps, thread_id: &str, v: &mut ThreadView, action: ThreadAct
                 v.set_error(t!("error: {message}", message = format!("{e:#}")));
             }
         }
+        ThreadAction::Visibility { agent, to } => {
+            if let Err(e) = glue::set_visibility(deps.store, thread_id, &agent, to) {
+                v.set_error(t!("error: {message}", message = format!("{e:#}")));
+            }
+        }
+        ThreadAction::OpenWork { agent } => open_work(deps, thread_id, v, &agent),
         ThreadAction::Quit | ThreadAction::Back => return Next::Quit,
         ThreadAction::Send { session_id, cmd } => {
-            if let crate::thread::SendCommand::Prompt { text, .. } = &cmd {
-                // Addressed by name: this thread shows everything of it from now on.
-                // A view setting: failing to save it must not hold the message.
-                let _ = glue::expand_mentioned(deps.store, thread_id, text);
-            }
             let reply = (deps.send)(&session_id, cmd).map_err(|e| format!("{e:#}"));
             v.on_reply(reply);
             return Next::Refresh;
         }
         ThreadAction::Summon { thread_id, agent, text, attachments } => {
-            // A bare `@name` summons with no text: the name is the mention.
-            let mention = if text.is_empty() { format!("@{agent}") } else { text.clone() };
-            let _ = glue::expand_mentioned(deps.store, &thread_id, &mention);
             let reply = (deps.summon)(&thread_id, &agent, &text, &attachments).map_err(|e| format!("{e:#}"));
             v.on_reply(reply.map(|_| crate::thread::SendReply::Ok));
             return Next::Refresh;
@@ -172,6 +172,19 @@ fn carry_out(deps: &Deps, thread_id: &str, v: &mut ThreadView, action: ThreadAct
         }
     }
     Next::Wait
+}
+
+/// ↑ on an agent: its transcript, in a pane of its own.
+pub(crate) fn open_work(deps: &Deps, thread_id: &str, v: &mut ThreadView, agent: &str) {
+    match deps.open_work {
+        Some(open) => {
+            if let Err(e) = open(thread_id, agent) {
+                v.set_error(t!("error: {message}", message = format!("{e:#}")));
+            }
+        }
+        // Nowhere to open a pane: the whole thread is one key away.
+        None => v.set_status(t!("no pane to open it in here · ^O shows everything")),
+    }
 }
 
 /// `None` when the thread is gone or can't be read; the next poll reads it again.
@@ -353,27 +366,39 @@ impl PaneFit {
     }
 }
 
-/// Rows the pane wants: composer, queue and (when pending) the approval card.
+/// Rows the pane wants: composer, queue, the agents of a decluttered thread
+/// and (when pending) the approval card.
 pub fn desired_height(v: &ThreadView, width: u16) -> u16 {
     // `composer_height` picks its text rows from the area height; ask as a tall pane.
     let composer = composer_height(v, Rect::new(0, 0, width, 40));
     let card = v.pending_choice().map_or(0, |i| cells(row_lines(v, &Row::Choice(i), width.saturating_sub(1) as usize, true).len()));
-    composer + queue_height(v) + card
+    composer + queue_height(v) + crate::strip::height(v) + crate::strip::peek_height(v) + card
 }
 
-/// Bottom-anchored: [approval card] · [queue] · composer.
+/// Bottom-anchored: [approval card] · [peek] · [agents] · [queue] · composer.
+/// In a pane too short for all of them the peek goes first.
 pub fn render(frame: &mut Frame, v: &ThreadView) {
     let area = frame.area();
-    let composer_h = composer_height(v, area).min(area.height);
-    let queue_h = queue_height(v).min(area.height.saturating_sub(composer_h));
+    let mut left = area.height;
+    let mut take = |rows: u16| {
+        let rows = rows.min(left);
+        left -= rows;
+        rows
+    };
+    let composer_h = take(composer_height(v, area));
+    let strip_h = take(crate::strip::height(v));
+    let queue_h = take(queue_height(v));
     let card: Vec<Line> = match v.pending_choice() {
         Some(i) => row_lines(v, &Row::Choice(i), area.width.saturating_sub(1) as usize, true),
         None => Vec::new(),
     };
-    let card_h = cells(card.len()).min(area.height.saturating_sub(composer_h + queue_h));
-    let [_, card_area, queue_area, composer_area] = Layout::vertical([
+    let card_h = take(cells(card.len()));
+    let peek_h = if left >= crate::strip::peek_height(v) { crate::strip::peek_height(v) } else { 0 };
+    let [_, card_area, peek_area, strip_area, queue_area, composer_area] = Layout::vertical([
         Constraint::Min(0),
         Constraint::Length(card_h),
+        Constraint::Length(peek_h),
+        Constraint::Length(strip_h),
         Constraint::Length(queue_h),
         Constraint::Length(composer_h),
     ])
@@ -383,6 +408,12 @@ pub fn render(frame: &mut Frame, v: &ThreadView) {
         let skip = card.len().saturating_sub(card_h as usize);
         let shown: Vec<Line> = card.into_iter().skip(skip).collect();
         frame.render_widget(Paragraph::new(shown), Rect { x: card_area.x + 1, width: card_area.width.saturating_sub(1), ..card_area });
+    }
+    if peek_h > 0 {
+        crate::strip::render_peek(frame, v, peek_area);
+    }
+    if strip_h > 0 {
+        crate::strip::render(frame, v, strip_area);
     }
     if queue_h > 0 {
         render_queue(frame, v, queue_area);

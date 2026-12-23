@@ -121,12 +121,18 @@ mod tests {
 
     #[test]
     fn a_message_says_its_answer_goes_back_and_an_answer_says_not_to_repeat_it() {
-        let ask = Sender::new("PKatlas", "atlas").frame("do you know their birth date?");
+        let ask = Sender::new("PKatlas", "atlas").frame("do you know their birth date?", false);
         assert!(ask.starts_with("Message from atlas, another Axel agent on this thread:\n\ndo you know their birth date?"));
         assert!(ask.contains("your answer goes back to atlas by itself") && ask.contains("Don't `send` it to atlas as well"), "{ask}");
-        let back = Sender { reply: true, ..Sender::new("PKorion", "orion") }.frame("No, I don't.");
+        let back = Sender { reply: true, ..Sender::new("PKorion", "orion") }.frame("No, I don't.", false);
         assert!(back.starts_with("orion's answer to your message:\n\nNo, I don't."));
         assert!(back.contains("The owner has already seen this answer") && back.contains("don't repeat or summarise it"), "{back}");
+        // Decluttered, the owner reads neither: the asker has to tell them.
+        let ask = Sender::new("PKatlas", "atlas").frame("do you know their birth date?", true);
+        assert!(ask.contains("goes back to atlas by itself") && ask.contains("atlas tells the owner"), "{ask}");
+        let back = Sender { reply: true, ..Sender::new("PKorion", "orion") }.frame("No, I don't.", true);
+        assert!(back.contains("The owner has not seen this answer") && back.contains("tell the owner what came of it all"), "{back}");
+        assert!(!back.contains("already seen") && !back.contains("summarise"), "{back}");
         // Old hosts never sent `reply`: it defaults to a message.
         let old: Sender = serde_json::from_value(serde_json::json!({ "pubkey": "PK", "name": "nova" })).unwrap();
         assert!(!old.reply);
@@ -247,24 +253,39 @@ impl Sender {
     /// What the receiving agent reads: who wrote, and what happens to its answer.
     ///
     /// A message's answer goes back to its sender by itself (the host returns
-    /// the turn's reply), so the recipient just answers. A returned answer the
-    /// owner has already seen: the asker uses it, without repeating it.
-    pub fn frame(&self, text: &str) -> String {
+    /// the turn's reply), so the recipient just answers.  What the owner sees
+    /// of a returned answer depends on how they read the thread: all of it,
+    /// so the asker doesn't repeat it; or, `decluttered`, only what the asker
+    /// tells them (RFD 0008).
+    pub fn frame(&self, text: &str, decluttered: bool) -> String {
         let name = &self.name;
-        if self.reply {
-            format!(
+        match (self.reply, decluttered) {
+            (true, false) => format!(
                 "{name}'s answer to your message:\n\n{text}\n\n\
                  ---\nThe owner has already seen this answer on the thread. Use it to carry on with your task; \
                  don't repeat or summarise it for the owner. If it settles what you were doing, end your turn with \
                  a line at most. Don't reply to {name} unless you need something more from it."
-            )
-        } else {
-            format!(
+            ),
+            (true, true) => format!(
+                "{name}'s answer to your message:\n\n{text}\n\n\
+                 ---\nThe owner has not seen this answer: on this thread they read what you tell them. Use it to carry \
+                 on with your task. While you wait for other agents, end your turn with a line at most. Once the last \
+                 answer you need is in, tell the owner what came of it all, in your own words. Don't reply to {name} \
+                 unless you need something more from it."
+            ),
+            (false, false) => format!(
                 "Message from {name}, another Axel agent on this thread:\n\n{text}\n\n\
                  ---\nJust answer here: when your turn ends, your answer goes back to {name} by itself, and the owner \
                  sees it on the thread. Don't `send` it to {name} as well, and don't announce what you're about to do \
                  (\"I'll check…\", \"replying to {name}\"): give the answer."
-            )
+            ),
+            (false, true) => format!(
+                "Message from {name}, another Axel agent on this thread:\n\n{text}\n\n\
+                 ---\nJust answer here: when your turn ends, your last message goes back to {name} by itself, and {name} \
+                 tells the owner what they need to know. Put everything {name} needs in it. Don't `send` it to {name} \
+                 as well, and don't announce what you're about to do (\"I'll check…\", \"replying to {name}\"): give \
+                 the answer."
+            ),
         }
     }
 }

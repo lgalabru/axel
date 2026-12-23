@@ -34,9 +34,14 @@ pub fn render(frame: &mut Frame, v: &ThreadView, now: i64) {
     let composer_h = composer_height(v, area);
     let header_h: u16 = u16::from(area.height >= 6);
     let queue_h = if area.height >= 12 { queue_height(v) } else { 0 };
-    let [header, timeline, queue, composer] = Layout::vertical([
+    let strip_h = if area.height >= 12 { crate::strip::height(v) } else { 0 };
+    // A rule sets the peek off from the messages it covers.
+    let peek_h = if area.height >= 20 && crate::strip::peek_height(v) > 0 { crate::strip::peek_height(v) + 1 } else { 0 };
+    let [header, timeline, peek, strip, queue, composer] = Layout::vertical([
         Constraint::Length(header_h),
         Constraint::Min(1),
+        Constraint::Length(peek_h),
+        Constraint::Length(strip_h),
         Constraint::Length(queue_h),
         Constraint::Length(composer_h),
     ])
@@ -45,6 +50,13 @@ pub fn render(frame: &mut Frame, v: &ThreadView, now: i64) {
         render_header(frame, v, header);
     }
     render_timeline(frame, v, timeline, now);
+    if peek_h > 0 {
+        frame.render_widget(Paragraph::new(Line::from(Span::styled("─".repeat(usize::from(peek.width)), theme::dim()))), Rect { height: 1, ..peek });
+        crate::strip::render_peek(frame, v, Rect { y: peek.y + 1, height: peek.height.saturating_sub(1), ..peek });
+    }
+    if strip_h > 0 {
+        crate::strip::render(frame, v, strip);
+    }
     if queue_h > 0 {
         render_queue(frame, v, queue);
     }
@@ -163,35 +175,32 @@ fn with_right(mut line: Line<'static>, right: &str, width: usize, base: Style) -
 /// The left edge of a message one agent sent another.
 const RELAY_GUTTER: &str = "│ ";
 
-/// Item `i` is said by the agent whose message comes right before it (turn
-/// ends aside), so one badge covers both: an agent's note to another agent
-/// and its reply to you read as one message.
-fn continues_speaker(items: &[ThreadItem], i: usize) -> bool {
+/// Item `i` is said by the agent whose message `prev` is, right before it,
+/// so one badge covers both: an agent's note to another agent and its reply
+/// to you read as one message.
+fn continues_speaker(items: &[ThreadItem], prev: Option<usize>, i: usize) -> bool {
     let speaker = |it: &ThreadItem| match (it.kind, &it.body) {
         (ItemKind::AssistantMessage, ItemBody::Text(_)) => it.agent.as_ref().map(|(n, _)| n.to_lowercase()),
         (ItemKind::UserMessage, ItemBody::Text(_)) if it.relay_to.is_some() => it.agent.as_ref().map(|(n, _)| n.to_lowercase()),
         _ => None,
     };
     let Some(me) = speaker(&items[i]) else { return false };
-    items[..i].iter().rev().find(|it| it.kind != ItemKind::TurnEnd).and_then(speaker).is_some_and(|prev| prev == me)
+    prev.and_then(|p| speaker(&items[p])).is_some_and(|prev| prev == me)
 }
 
 /// The badge over item `i`, a blank line above it so each new message
 /// stands apart (except right after your own, which ends in one), or
-/// nothing when the same speaker goes on.
-///
-/// `after_hidden`: a decluttered thread hides what comes right before it.
-/// The row above is then an activity line, not this speaker's last message,
-/// so the badge is drawn again.
-fn header_lines(items: &[ThreadItem], i: usize, base: Style, width: usize, after_hidden: bool) -> Vec<Line<'static>> {
-    if !after_hidden && continues_speaker(items, i) {
+/// nothing when the same speaker goes on.  With other items hidden between
+/// the two the speaker comes back to you: the badge is drawn again.
+fn header_lines(v: &ThreadView, i: usize, base: Style, width: usize) -> Vec<Line<'static>> {
+    let items = &v.data.items;
+    let (prev, hides_between) = v.drawn_before(i);
+    if !hides_between && continues_speaker(items, prev, i) {
         return Vec::new();
     }
     let Some(h) = speaker_header(&items[i], base, width) else { return Vec::new() };
-    let after_yours = !after_hidden && items[..i]
-        .iter()
-        .rev()
-        .find(|it| it.kind != ItemKind::TurnEnd)
+    let after_yours = prev
+        .map(|p| &items[p])
         .is_none_or(|it| it.kind == ItemKind::UserMessage && it.agent.is_none() && it.author.is_none() && it.relay_to.is_none());
     if after_yours { vec![h] } else { vec![Line::from(""), h] }
 }
@@ -339,54 +348,27 @@ pub fn row_lines(v: &ThreadView, row: &Row, width: usize, selected: bool) -> Vec
     match row {
         Row::Prose(i) => prose_row(v, *i, width, paint),
         Row::Changes(i) => changes_row(&v.data.items[*i], paint),
-        Row::Thought(i) => thought_row(v, &v.data.items[*i], width, paint),
-        Row::Fold(idxs) => fold_row(v, idxs, width, paint),
-        Row::Tool { idx, .. } => tool_row(v, &v.data.items[*idx], width, paint),
+        Row::Thought(i) => with_worker(v, &[*i], width, thought_row(v, &v.data.items[*i], width, paint)),
+        Row::Fold(idxs) => with_worker(v, idxs, width, fold_row(v, idxs, width, paint)),
+        Row::Tool { idx, fold_first } => {
+            let lines = tool_row(v, &v.data.items[*idx], width, paint);
+            if idx == fold_first { with_worker(v, &[*idx], width, lines) } else { lines }
+        }
         Row::Choice(i) => choice_row(v, &v.data.items[*i], width, paint),
-        Row::Quiet { idxs, .. } => activity_lines(&v.data.items, &crate::declutter::quiet(&v.data, idxs), width, |_| selected),
     }
 }
 
-/// What declutter holds back between two rows: a line per agent, saying
-/// what it last said (or did) there, then how much more there is:
-/// `⋯ nova  All green; the flaky test is gone · 9 messages · 14 tool calls`.
-/// Exactly one line per agent, cut to `width`: the stream links each line,
-/// one by one.
-pub fn activity_lines(items: &[ThreadItem], q: &crate::declutter::Quiet, width: usize, is_selected: impl Fn(usize) -> bool) -> Vec<Line<'static>> {
-    q.agents
-        .iter()
-        .enumerate()
-        .map(|(n, a)| {
-            let paint = RowPaint::new(is_selected(n));
-            let RowPaint { selected, base, dim } = paint;
-            let name = a.name.to_lowercase();
-            let lead = "  ⋯ ";
-            let (text, tail) = held_text(items, a, width.saturating_sub(text_width(lead) + text_width(&name) + 2));
-            let name_style = if selected { base.add_modifier(Modifier::BOLD) } else { Style::default().fg(theme::agent_color(a.color)) };
-            // With nothing said or done to quote, the counts follow the name directly.
-            let tail = if text.is_empty() { tail.trim_start_matches(" · ").to_string() } else { tail };
-            Line::from(vec![Span::styled(lead, paint.marker()), Span::styled(name, name_style), Span::styled(format!("  {text}"), dim), Span::styled(tail, dim)])
-        })
-        .collect()
-}
-
-/// What an agent's hidden work reads as, in `room` columns: what it last
-/// said (or, having said nothing, what its tool calls did), then how much is
-/// hidden, by kind.  The count is kept whole; the text gives way.
-pub fn held_text(items: &[ThreadItem], a: &crate::declutter::QuietAgent, room: usize) -> (String, String) {
-    let said = a.last_message.and_then(|i| match &items[i].body {
-        ItemBody::Text(t) => Some(one_line(&clean_text(t))),
-        _ => None,
-    });
-    // With nothing said, the calls are the text: don't count them again.
-    let counted = if said.is_some() { a.hidden } else { crate::declutter::Hidden { tool_calls: 0, ..a.hidden } };
-    let tail = if counted.is_empty() { String::new() } else { format!(" · {}", counted.label()) };
-    let room = room.saturating_sub(text_width(&tail));
-    let text = said.unwrap_or_else(|| {
-        let calls: Vec<&ThreadItem> = a.tools.iter().map(|&i| &items[i]).collect();
-        if calls.is_empty() { String::new() } else { fold_summary(&calls, room) }
-    });
-    (ellipsize(&text, room), tail)
+/// `lines`, the work `items`, under its agent's badge when a decluttered
+/// thread draws it after something of someone else's: only some agents' work
+/// shows there, so it has to say whose it is.  The work of several has none.
+fn with_worker(v: &ThreadView, items: &[usize], width: usize, lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    let agent = |i: usize| v.data.items[i].agent.as_ref().map(|(n, _)| n.as_str());
+    let (first, prev) = (items[0], v.drawn_before(items[0]).0);
+    if !v.data.declutter || items.iter().any(|&i| agent(i) != agent(first)) || prev.is_some_and(|p| agent(p) == agent(first)) {
+        return lines;
+    }
+    let head = header_lines(v, first, Style::default(), width);
+    head.into_iter().chain(lines).collect()
 }
 
 /// The styles a row draws with: reversed when it is the selected row.
@@ -419,7 +401,7 @@ pub(crate) fn agent_prose_rich(v: &ThreadView, i: usize, width: usize) -> Option
     }
     let ItemBody::Text(t) = &it.body else { return None };
     let base = Style::default();
-    let head = header_lines(&v.data.items, i, base, width, v.follows_hidden(i));
+    let head = header_lines(v, i, base, width);
     let body = super::markdown::md_rich_lines(&clean_text(t), width, base);
     Some((head, body))
 }
@@ -445,7 +427,7 @@ fn prose_row(v: &ThreadView, i: usize, width: usize, paint: RowPaint) -> Vec<Lin
         (_, ItemBody::Text(t)) => {
             // Agent: header line (badge + time), the response starts below
             // it. Right after its own message, the same agent goes on under it.
-            let mut lines = header_lines(items, i, base, width, v.follows_hidden(i));
+            let mut lines = header_lines(v, i, base, width);
             // Agents write Markdown: show it styled, its markers dropped.
             lines.extend(super::markdown::md_lines(&clean_text(t), width, base));
             lines
@@ -459,7 +441,7 @@ fn prose_row(v: &ThreadView, i: usize, width: usize, paint: RowPaint) -> Vec<Lin
 fn relay_lines(v: &ThreadView, i: usize, text: &str, width: usize, paint: RowPaint) -> Vec<Line<'static>> {
     let RowPaint { base, dim, .. } = paint;
     let it = &v.data.items[i];
-    let mut lines = header_lines(&v.data.items, i, base, width, v.follows_hidden(i));
+    let mut lines = header_lines(v, i, base, width);
     let to = it.relay_to.clone().unwrap_or_default();
     lines.push(Line::from(vec![Span::styled("→ ", dim), Span::styled(to.to_lowercase(), dim.bold())]));
     let gutter = Span::styled(RELAY_GUTTER, dim);
@@ -471,6 +453,17 @@ fn relay_lines(v: &ThreadView, i: usize, text: &str, width: usize, paint: RowPai
     lines
 }
 
+/// A message between agents in one line, in the transcript of one of them:
+/// `← atlas: Fix the reader`, or `→` for one it `sent`.
+pub(crate) fn relay_line(it: &ThreadItem, sent: bool, width: usize) -> Line<'static> {
+    let from = it.agent.as_ref().map(|(name, _)| name.as_str());
+    let (mark, who) = if sent { ("→", it.relay_to.as_deref()) } else { ("←", from) };
+    let ItemBody::Text(text) = &it.body else { return Line::default() };
+    let at = clock(it.at_ms);
+    let line = format!(" {mark} {}: {}", who.unwrap_or_default().to_lowercase(), crate::strip::one_line(text));
+    with_right(Line::from(Span::styled(ellipsize(&line, width.saturating_sub(text_width(&at) + 2)), theme::dim())), &at, width, Style::default())
+}
+
 /// Your message, or another participant's under their header.
 fn user_message_lines(v: &ThreadView, i: usize, text: &str, width: usize, paint: RowPaint) -> Vec<Line<'static>> {
     let RowPaint { base, dim, .. } = paint;
@@ -480,7 +473,7 @@ fn user_message_lines(v: &ThreadView, i: usize, text: &str, width: usize, paint:
     match speaker_header(it, base, width) {
         // Another participant: header line, text below.
         Some(_) => {
-            let head = header_lines(&v.data.items, i, base, width, v.follows_hidden(i));
+            let head = header_lines(v, i, base, width);
             lines.splice(0..0, head);
         }
         // You: no badge, the time on your first line.
@@ -902,16 +895,6 @@ fn mode_spans(v: &ThreadView) -> Vec<Span<'static>> {
             .map_or(theme::ACCENT, |(_, c)| theme::agent_color(*c));
         vec![Span::styled("→ ".to_string(), theme::dim()), Span::styled(t, Style::default().fg(color)), Span::styled(" · ".to_string(), theme::dim())]
     });
-    // Declutter, as a HUD names it, with what it holds back.
-    let mut target = target;
-    if v.data.declutter {
-        let hidden = v.hidden().hidden().messages();
-        target.get_or_insert_with(Vec::new).extend([
-            Span::styled("DCLT".to_string(), theme::accent()),
-            Span::styled(format!(" {}", t!("{n} hidden", n = hidden)), theme::dim()),
-            Span::styled(" · ".to_string(), theme::dim()),
-        ]);
-    }
     let Some(s) = v.mode_session() else { return target.unwrap_or_default() };
     let (label, color) = match s.mode {
         crate::model::RuntimeMode::Autopilot => (t!("⏵⏵ autopilot on"), theme::ACCENT),
@@ -996,7 +979,7 @@ pub(crate) fn render_composer(frame: &mut Frame, v: &ThreadView, area: Rect) {
     let body_width = width.saturating_sub(indent).max(1);
     if v.composer.is_empty() {
         frame.render_widget(
-            Paragraph::new(Line::from(vec![glyph, Span::styled(ellipsize(composer_hint(v), body_width), theme::dim())])),
+            Paragraph::new(Line::from(vec![glyph, Span::styled(ellipsize(&composer_hint(v), body_width), theme::dim())])),
             Rect::new(layout.text.x, layout.text.y, layout.text.width, 1),
         );
         if focused {
@@ -1052,16 +1035,29 @@ impl ComposerLayout {
 }
 
 /// What an empty composer says it is for.
-fn composer_hint(v: &ThreadView) -> &'static str {
-    if v.awaiting_answer() {
-        t!("send a message to decline and redirect the agent · Tab to answer")
-    } else if v.is_working() {
+fn composer_hint(v: &ThreadView) -> std::borrow::Cow<'static, str> {
+    if let Some(agent) = crate::strip::on_agent(v) {
+        let name = agent.to_lowercase();
+        return if v.asks_you(&agent).is_some() { t!("type to decline and redirect {agent}", agent = name) } else { t!("type to write to {agent}", agent = name) }.into();
+    }
+    // Asked by one agent while your message would go to another.
+    if v.pending_choice().is_some() && !v.awaiting_answer() && let Some(agent) = v.target() {
+        return if v.compose_only { t!("↑↓ and Enter answer · a message goes to {agent}", agent = agent) } else { t!("Tab to answer · a message goes to {agent}", agent = agent) }.into();
+    }
+    let hint = if v.awaiting_answer() {
+        if v.compose_only {
+            t!("↑↓ and Enter answer · a message declines and redirects")
+        } else {
+            t!("send a message to decline and redirect the agent · Tab to answer")
+        }
+    } else if v.target_is_working() {
         t!("agent is working · Enter sends into its turn · ^S interrupts")
     } else if v.compose_only {
         t!("message the thread · @name · /swarm agents $budget brief")
     } else {
         t!("message the thread · @name · /swarm agents $budget brief · Esc dashboard")
-    }
+    };
+    hint.into()
 }
 
 /// The composer's text in `area`, rows broken at line breaks and the width,
@@ -1098,7 +1094,8 @@ fn render_composer_footer(frame: &mut Frame, v: &ThreadView, footer: Rect) {
     let width = footer.width as usize;
     let fit = |left: &[Span<'static>]| -> Line<'static> {
         let left_width: usize = left.iter().map(|s| s.width()).sum();
-        let room = width.saturating_sub(left_width + 2);
+        // Two columns between them, and one off the edge.
+        let room = width.saturating_sub(left_width + 3);
         match &v.status {
             Some(st) => {
                 let style = if v.status_is_error { theme::danger() } else { theme::accent() };

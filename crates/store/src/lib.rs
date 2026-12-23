@@ -59,6 +59,7 @@ use rusqlite::Connection;
 pub use axel_identity::Keypair;
 pub use axel_inbox::{Envelope, EnvelopeBuilder};
 pub use error::Error;
+pub use items::MessageHead;
 pub use log::author;
 pub use remote::{ItemChange, OwnerRecords, SyncStream};
 pub use owner::{AnnounceWire, DeviceRecord, ProfileWire, TeamPolicyWire, TeamWire, PRINCIPAL_DEPTH_MAX};
@@ -73,11 +74,11 @@ pub use policy::{
 pub use guard::{SCHEMA_BACKUPS_KEPT_MAX, schema_backup_path};
 pub use schema::SCHEMA_VERSION;
 pub use types::{
-    Agent, AgentColor, AgentProfile, Appended, Declutter, NewTeam, Team, TeamEdit, TeamMember, TeamReach, Device, DeviceOp, PairingRoute, BlockedKind, ConversationItem, Effort, Environment, Harness, ItemKind, parse_harness_model,
+    Agent, AgentColor, AgentProfile, Appended, DeclutterWhen, NewTeam, Team, TeamEdit, TeamMember, TeamReach, Device, DeviceOp, PairingRoute, BlockedKind, ConversationItem, Effort, Environment, Harness, ItemKind, parse_harness_model,
     ItemStatus, NewAgent, NewItem, NewSession, Participant, ParticipantRole, Project, Relationship,
     RuntimeMode, Session, SessionFilter, SessionRuntime, SessionState, SessionUpdate, Status,
     StatusReport, StatusState, Thread, ThreadFilter, ThreadProject, ThreadState, ThreadSummary,
-    ThreadWorkspace, Turn, TurnChanges, TurnMark, FileChange, ChangeStatus, TurnSummary, Usage, UsageDelta, UsageSample, UsageTotals, UsageWindows, NativeUsage, SessionContext, LimitWindow, PlanLimit, WorkspaceKind,
+    ThreadWorkspace, Turn, TurnChanges, TurnMark, FileChange, ChangeStatus, TurnSummary, Usage, UsageDelta, UsageSample, UsageTotals, UsageWindows, NativeUsage, SessionContext, LimitWindow, PlanLimit, WorkspaceKind, Visibility,
 };
 pub use model_requests::{
     CONTEXT_PARTS_MAX, ContextBreakdown, ContextKind, ContextPart, MODEL_REQUESTS_LIMIT_MAX, ModelProvider, ModelRequest,

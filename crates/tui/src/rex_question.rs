@@ -354,7 +354,7 @@ mod tests {
         let deps = Deps {
             store: &f.store, keystore: &f.keystore, cwd: f.directory.clone(), harnesses: vec![],
             send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None,
-            fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: None, open_terminal: None, open_directory: None, open_inspector: None,
+            fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: None, open_terminal: None, open_directory: None, open_work: None, open_inspector: None,
         };
         let outcome = run_rex_question(&deps, &f.thread_id, item_id, ask).unwrap();
         (outcome, sent.into_inner())
@@ -406,7 +406,7 @@ mod tests {
             let deps = Deps {
                 store: &f.store, keystore: &f.keystore, cwd: f.directory.clone(), harnesses: vec![],
                 send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None,
-                fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: None, open_terminal: None, open_directory: None, open_inspector: None,
+                fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: None, open_terminal: None, open_directory: None, open_work: None, open_inspector: None,
             };
             next_pending_choice(&deps, &f.thread_id, after).unwrap()
         };

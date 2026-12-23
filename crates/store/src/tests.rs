@@ -3372,3 +3372,52 @@ fn item_writes_wait_for_another_connections_write_instead_of_failing() {
     assert_eq!((stored.status, stored.content["text"].as_str()), (Some(ItemStatus::Completed), Some("Hello, world.")));
     assert_eq!(items.len(), 3);
 }
+
+#[test]
+fn a_threads_talk_messages_and_one_agents_items_are_read_on_their_own() {
+    let s = store();
+    let owner = Keypair::generate();
+    let (lead, helper) = (Keypair::generate(), Keypair::generate());
+    let t = s.create_thread(&owner, "t", "i", None).unwrap();
+    let s1 = s.start_session(&owner, &new_session(&t.id, &lead, "mac")).unwrap();
+    let s2 = s.start_session(&owner, &new_session(&t.id, &helper, "mac")).unwrap();
+    let push = |session: &Session, turn, kind, status, content| {
+        // Items of two sessions in one millisecond have no order.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        s.push_item(&item(session, turn, kind, status, None, content)).unwrap().id
+    };
+
+    let long = "é".repeat(400);
+    let you = push(&s1, 1, ItemKind::UserMessage, None, serde_json::json!({"text": long}));
+    let ask = push(&s2, 1, ItemKind::UserMessage, None, serde_json::json!({"text": "look", "from": pk(&lead), "reply": false}));
+    let tool = push(&s2, 1, ItemKind::ToolCall, Some(ItemStatus::Completed), serde_json::json!({"title": "ls"}));
+    let thought = push(&s2, 1, ItemKind::Thought, None, serde_json::json!({"text": "hm"}));
+    let said = push(&s2, 1, ItemKind::AssistantMessage, None, serde_json::json!({"text": "found it"}));
+    let answer = push(&s1, 2, ItemKind::UserMessage, Some(ItemStatus::Pending), serde_json::json!({"text": "found it", "from": pk(&helper), "reply": true}));
+    let note = push(&s1, 2, ItemKind::UserMessage, None, serde_json::json!({"text": "by the way", "from": pk(&helper), "fyi": true}));
+
+    let ids = |items: Vec<ConversationItem>| items.into_iter().map(|i| i.id).collect::<Vec<_>>();
+    assert_eq!(ids(s.thread_talk(&t.id, 100).unwrap()), [&you, &ask, &said, &answer, &note].map(String::clone));
+    assert_eq!(ids(s.thread_talk(&t.id, 2).unwrap()), [&answer, &note].map(String::clone), "the newest, oldest first");
+    assert_eq!(
+        ids(s.agent_items(&t.id, &[&pk(&helper)], 100).unwrap()),
+        [&ask, &tool, &thought, &said, &answer, &note].map(String::clone),
+        "its session, and what it sent"
+    );
+    assert_eq!(ids(s.agent_items(&t.id, &[&pk(&lead)], 100).unwrap()), [&you, &ask, &answer, &note].map(String::clone));
+    // Of several, one limit over them all; of nobody, nothing.
+    let both = s.agent_items(&t.id, &[&pk(&helper), &pk(&lead)], 100).unwrap();
+    assert_eq!(ids(both), ids(s.thread_items(&t.id, 100).unwrap()));
+    assert_eq!(s.agent_items(&t.id, &[&pk(&helper), &pk(&lead)], 2).unwrap().len(), 2);
+    assert!(s.agent_items(&t.id, &[], 100).unwrap().is_empty());
+
+    let messages = s.message_heads(&t.id).unwrap();
+    assert_eq!(messages.iter().map(|m| &m.id).collect::<Vec<_>>(), [&you, &ask, &answer, &note]);
+    assert_eq!(messages[0].text.chars().count(), 300, "only how it starts");
+    assert_eq!((messages[0].from.as_deref(), messages[0].reply, messages[0].fyi), (None, None, false));
+    let lead_pk = pk(&lead);
+    assert_eq!((messages[1].from.as_deref(), messages[1].reply), (Some(lead_pk.as_str()), Some(false)));
+    assert_eq!((messages[2].status, messages[2].reply), (Some(ItemStatus::Pending), Some(true)));
+    assert!(messages[3].fyi && messages[3].reply.is_none());
+    assert_eq!((messages[1].turn, &messages[1].session_id), (1, &s2.id));
+}

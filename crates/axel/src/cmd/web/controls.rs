@@ -78,7 +78,7 @@ pub fn outcome_json(o: &Outcome) -> Value {
         Outcome::HardReset => json!({ "op": "hard_reset" }),
         // The web controls have no declutter step: its data is never loaded
         // for the page, so the menu never offers these.
-        Outcome::Declutter(_) | Outcome::Level { .. } | Outcome::DefaultLevel { .. } | Outcome::ResetLevels => json!({ "op": "close" }),
+        Outcome::Declutter(_) | Outcome::Visibility { .. } | Outcome::DeclutterWhen(_) | Outcome::ResetDeclutter => json!({ "op": "close" }),
     }
 }
 

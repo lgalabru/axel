@@ -837,6 +837,7 @@ fn prompts_from_another_agent_are_framed_for_the_agent_and_tagged_on_the_item() 
         .unwrap();
     assert_eq!(item.content["text"], "can you check auth.rs?");
     assert_eq!(item.content["from"], "PKnova");
+    assert_eq!(item.content["reply"], false, "it asks; it doesn't answer");
     // The agent reads who wrote it and how to answer.
     let log = std::fs::read_to_string(&f.cfg.log_path).unwrap();
     assert!(log.contains("Message from nova, another Axel agent"), "{log}");
@@ -1089,6 +1090,39 @@ fn a_turn_another_agent_started_returns_its_answer_to_that_agent() {
     wait_until("turn 3", Duration::from_secs(20), || f.store.turns(&f.thread_id).unwrap().len() == 3);
     std::thread::sleep(Duration::from_millis(200));
     assert!(!log.exists(), "an answer isn't answered");
+    // The thread can tell the three apart: yours, nova's request, its answer.
+    let items = f.store.thread_items(&f.thread_id, 100).unwrap();
+    let marks: Vec<_> = items.iter().filter(|it| it.kind == ItemKind::UserMessage).map(|it| it.content["reply"].as_bool()).collect();
+    assert_eq!(marks, [None, Some(false), Some(true)]);
+    send_ok(&sock, Command::Stop);
+    host.join().unwrap().unwrap();
+}
+
+/// What an agent is told about its answer follows what the owner sees, as of
+/// the moment the message reaches it; one that waited keeps its mark.
+#[test]
+fn an_agent_is_told_whether_the_owner_reads_the_answers_it_gets() {
+    let f = fixture(RuntimeMode::Autopilot, fake_harness(), None);
+    let host = spawn_host(&f);
+    let sock = f.cfg.socket_path.clone();
+    wait_until("idle after setup", Duration::from_secs(10), || {
+        f.store.get_session(&f.session_id).unwrap().unwrap().state == SessionState::Idle
+    });
+    let answer = || Some(axel_acp::socket::Sender { reply: true, ..axel_acp::socket::Sender::new("PKnova", "nova") });
+    send_ok(&sock, Command::Prompt { text: "first answer".into(), attachments: vec![], steer: false, from: answer() });
+    wait_until("turn 1", Duration::from_secs(20), || f.store.turns(&f.thread_id).unwrap().len() == 1);
+    let log = std::fs::read_to_string(&f.cfg.log_path).unwrap();
+    assert!(log.contains("The owner has already seen this answer") && !log.contains("The owner has not seen this answer"), "{log}");
+    // Two while it is told: the second waits for the first one's turn.
+    f.store.set_thread_declutter(&f.thread_id, Some(true)).unwrap();
+    send_ok(&sock, Command::Prompt { text: "second answer".into(), attachments: vec![], steer: false, from: answer() });
+    let third = Command::Prompt { text: "third answer".into(), attachments: vec![], steer: false, from: answer() };
+    assert!(matches!(socket::send(&sock, &third).unwrap(), Reply::Queued { .. }));
+    wait_until("turn 3", Duration::from_secs(20), || f.store.turns(&f.thread_id).unwrap().len() == 3);
+    let log = std::fs::read_to_string(&f.cfg.log_path).unwrap();
+    assert!(log.contains("The owner has not seen this answer"), "{log}");
+    let items = f.store.thread_items(&f.thread_id, 100).unwrap();
+    assert!(items.iter().filter(|it| it.kind == ItemKind::UserMessage).all(|it| it.content["reply"] == true));
     send_ok(&sock, Command::Stop);
     host.join().unwrap().unwrap();
 }

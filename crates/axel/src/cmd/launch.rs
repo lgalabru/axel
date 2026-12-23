@@ -471,6 +471,7 @@ fn push_session_env(
     spec.env.push(("AXEL_RUNTIME_MODE".into(), runtime_mode.to_string()));
     spec.env.push(("AXEL_MODEL".into(), profile.model.clone().unwrap_or_default()));
     spec.env.push(("AXEL_DB".into(), axel_store::Store::default_path().to_string_lossy().into_owned()));
+    spec.env.extend(own_home(|key| std::env::var(key).ok()));
     if !profile.disallowed_tools.is_empty() {
         spec.env.push(("AXEL_DISALLOWED_TOOLS".into(), profile.disallowed_tools.join(",")));
     }
@@ -486,6 +487,13 @@ fn push_session_env(
     if let Ok(path) = std::env::var("PATH") {
         spec.env.push(("PATH".into(), path));
     }
+}
+
+/// Where this Axel keeps its files and keys, when it was told: a Rex pane
+/// starts without our environment, and a session host that isn't told looks
+/// for its agent's key, and leaves its socket and logs, in `~/.axel`.
+fn own_home(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    ["AXEL_HOME", "AXEL_KEYSTORE"].into_iter().filter_map(|key| var(key).map(|v| (key.to_string(), v))).collect()
 }
 
 /// Whether the session host should inherit this variable of the session's
@@ -1112,11 +1120,19 @@ fn truncate(s: &str, n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{SkillLevels, WorkspaceConfig, drivers, install_skills, normalize_repo_url, standing_rules};
+    use super::{SkillLevels, WorkspaceConfig, drivers, host_keeps_env, install_skills, normalize_repo_url, own_home, standing_rules};
 
     /// The levels for a launch with `requested` skills and no team.
     fn levels<'a>(requested: &'a [String], config: Option<&'a WorkspaceConfig>, global: &'a std::path::Path) -> SkillLevels<'a> {
         SkillLevels { requested, config, global, team: &[] }
+    }
+
+    #[test]
+    fn a_session_keeps_to_the_home_and_keys_axel_was_told_to_use() {
+        let told = |key: &str| (key == "AXEL_HOME").then(|| "/tmp/try".to_string());
+        assert_eq!(own_home(told), [("AXEL_HOME".to_string(), "/tmp/try".to_string())]);
+        assert!(own_home(|_| None).is_empty(), "the usual places, then");
+        assert!(["AXEL_HOME", "AXEL_KEYSTORE"].into_iter().all(host_keeps_env));
     }
 
     #[test]

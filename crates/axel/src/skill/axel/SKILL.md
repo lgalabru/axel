@@ -66,12 +66,13 @@ Both report what happened for each recipient: `delivered`, `queued`,
 run on a host; it gets the message when that machine syncs) or `failed`.
 
 **Answers come back by themselves.** When another agent's message starts your
-turn, just answer it: when your turn ends, your answer goes back to that agent,
-and the owner sees it on the thread too. Don't `send` it as well, and don't
+turn, just answer it: when your turn ends, your answer goes back to that agent.
+Don't `send` it as well, and don't
 announce it ("replying to atlas"). The same goes the other way: the answer to
 your message arrives as your next prompt, framed as that agent's answer. The
-owner has seen it already, so use it to carry on with your task, and don't
-repeat or summarise it for them. Messages from other agents read:
+frame says whether the owner sees it. If they do, use it to carry on, and don't
+repeat or summarise it for them. If they don't, tell them what came of it once
+the last answer you need is in. Messages from other agents read:
 
 > Message from atlas, another Axel agent on this thread: …
 

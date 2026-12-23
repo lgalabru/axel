@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use axel_i18n::t;
-use axel_store::{AgentColor, Declutter, ThreadState};
+use axel_store::{AgentColor, DeclutterWhen, ThreadState, Visibility};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -52,95 +52,63 @@ pub struct ManageData {
     pub declutter: Option<DeclutterData>,
 }
 
-/// Where the level a thread shows an agent at comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LevelSource {
-    /// Nobody set one: [`Declutter::default`].
-    Default,
-    /// The agent's own, on every thread.
-    Agent,
-    /// This thread's: stepped here, or the agent was addressed by name.
-    Thread,
-}
-
-impl LevelSource {
-    pub fn label(self) -> &'static str {
-        match self {
-            LevelSource::Default => t!("default"),
-            LevelSource::Agent => t!("its own"),
-            LevelSource::Thread => t!("this thread"),
-        }
-    }
-}
-
 /// One agent in the declutter step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeclutterRow {
     pub agent: String,
     pub color: Option<AgentColor>,
-    pub level: Declutter,
-    pub source: LevelSource,
-    /// What it last said in the newest stretch a decluttered thread hides,
-    /// in full; `None` when it said nothing there.
+    /// How much of it the thread shows.
+    pub visibility: Visibility,
+    /// The last thing it said, to anyone, in full.
     pub said: Option<String>,
-    /// What its tool calls there did, when it said nothing.
-    pub did: Option<String>,
-    /// How much of it that stretch hides, by kind.
-    pub hidden: crate::declutter::Hidden,
 }
 
-/// What a level shows of an agent, and what it hides, in the words the
-/// counts use.  Two short lines: the pane is narrow.
-pub fn level_legend(level: Declutter) -> (String, String) {
-    match level {
-        Declutter::Everything => (t!("shows everything").into(), t!("hides nothing").into()),
-        Declutter::Outcomes => (t!("shows replies to you, reports to other agents").into(), t!("hides updates, agent messages, tool calls").into()),
-        Declutter::Replies => (t!("shows replies to you").into(), t!("hides reports to other agents, updates, agent messages, tool calls").into()),
-    }
-}
-
-/// What the declutter step shows: the switch, and every agent on the thread.
+/// What the declutter step shows: whether the thread is decluttered and why,
+/// and every agent on it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeclutterData {
     pub on: bool,
-    /// How much a decluttered thread hides over the whole window, by kind.
-    pub hidden: crate::declutter::Hidden,
+    /// Switched by hand on this thread; otherwise `when` decided.
+    pub switched: bool,
+    /// When threads nobody switched are decluttered.
+    pub when: DeclutterWhen,
     pub rows: Vec<DeclutterRow>,
 }
 
-/// The declutter step's data for a thread: each agent's level with where
-/// `source_of(agent name)` says it comes from, and its newest held-back
-/// work, read as the thread would hold it back if decluttered now.
-pub fn declutter_data(thread: &crate::model::ThreadData, source_of: impl Fn(&str) -> LevelSource) -> DeclutterData {
-    let mut as_decluttered = thread.clone();
-    as_decluttered.declutter = true;
-    let view = crate::thread::ThreadView::new(&thread.thread_id, as_decluttered);
-    let items = &view.data.items;
-    let newest = view.activity().map(|(_, q)| q).unwrap_or_default();
+/// The declutter step's data for a thread, switched by hand or not, with
+/// `when` as the default.
+pub fn declutter_data(thread: &crate::model::ThreadData, switched: bool, when: DeclutterWhen) -> DeclutterData {
+    use crate::model::{ItemBody, ItemKind};
+    let said = |name: &str| {
+        thread.items.iter().rev().find_map(|it| match (&it.kind, &it.agent, &it.body) {
+            (ItemKind::AssistantMessage, Some((n, _)), ItemBody::Text(t)) if n.eq_ignore_ascii_case(name) => Some(crate::view::thread_view::clean_text(t)),
+            _ => None,
+        })
+    };
     let rows = thread
         .agents
         .iter()
-        .map(|(name, color, _)| {
-            let held = newest.agents.iter().find(|a| a.name.eq_ignore_ascii_case(name));
-            let said = held.and_then(|a| a.last_message).and_then(|i| match &items[i].body {
-                crate::model::ItemBody::Text(t) => Some(crate::view::thread_view::clean_text(t)),
-                _ => None,
-            });
-            // With nothing said, what its tool calls did stands in; the pane
-            // cuts the line to its own width.
-            let did = held.filter(|_| said.is_none()).map(|a| crate::view::thread_view::held_text(items, a, usize::MAX).0).filter(|d| !d.is_empty());
-            DeclutterRow {
-                agent: name.clone(),
-                color: *color,
-                level: crate::declutter::level_of(thread, name),
-                source: source_of(name),
-                said,
-                did,
-                hidden: held.map(|a| a.hidden).unwrap_or_default(),
-            }
-        })
+        .map(|(name, color, _)| DeclutterRow { agent: name.clone(), color: *color, visibility: crate::declutter::visibility(thread, name), said: said(name) })
         .collect();
-    DeclutterData { on: thread.declutter, hidden: view.hidden().hidden(), rows }
+    DeclutterData { on: thread.declutter, switched, when, rows }
+}
+
+/// A level, in the words of the declutter step.
+fn visibility_label(v: Visibility) -> &'static str {
+    match v {
+        Visibility::Status => t!("status"),
+        Visibility::Replies => t!("replies"),
+        Visibility::Steps => t!("steps"),
+    }
+}
+
+/// A default, in the words of the declutter step.
+pub fn when_label(when: DeclutterWhen) -> &'static str {
+    match when {
+        DeclutterWhen::Team => t!("in threads with two or more agents"),
+        DeclutterWhen::Always => t!("in every thread"),
+        DeclutterWhen::Never => t!("in no thread, until you switch it on"),
+    }
 }
 
 impl Default for ManageData {
@@ -309,18 +277,18 @@ pub enum Outcome {
     HardReset,
     /// Switch declutter on or off for the thread.
     Declutter(bool),
-    /// Show `agent` at `level` on this thread; `None` goes back to its own.
-    Level { agent: String, level: Option<Declutter> },
-    /// Make `level` the agent's own, on every thread.
-    DefaultLevel { agent: String, level: Declutter },
-    /// Every agent back to its own level on this thread.
-    ResetLevels,
+    /// How much this thread shows of `agent` while decluttered.
+    Visibility { agent: String, to: Visibility },
+    /// When threads nobody switched are decluttered, on this machine.
+    DeclutterWhen(DeclutterWhen),
+    /// Forget this thread's own settings: the default, and only every agent's status.
+    ResetDeclutter,
 }
 
 impl Outcome {
     /// A change made in the declutter step: the pane stays on that step.
     pub fn is_declutter(&self) -> bool {
-        matches!(self, Outcome::Declutter(_) | Outcome::Level { .. } | Outcome::DefaultLevel { .. } | Outcome::ResetLevels)
+        matches!(self, Outcome::Declutter(_) | Outcome::Visibility { .. } | Outcome::DeclutterWhen(_) | Outcome::ResetDeclutter)
     }
 }
 
@@ -336,7 +304,7 @@ pub enum Step {
     /// `y` to go ahead.
     Confirm(Outcome),
     Rename(String),
-    /// The declutter step: the switch and each agent's level, `idx` selected.
+    /// The declutter step: the switch, the default and the agents, `idx` selected.
     Declutter { idx: usize },
 }
 
@@ -402,8 +370,8 @@ impl ManageView {
             Action::Stop => t!("end {n} live sessions", n = self.live_count()),
             Action::Rename => t!("change the title (the window follows)").into(),
             Action::Declutter => match &self.data.declutter {
-                Some(d) if d.on => t!("on, hiding {what}: choose what shows of each agent", what = hiding(&d.hidden)),
-                _ => t!("off: switch it on, and choose what shows of each agent").into(),
+                Some(d) if d.on => t!("on: you read the answers, the agents' work shows as status").into(),
+                _ => t!("off: every message and tool call shows").into(),
             },
             Action::HardReset => t!("end every session and relaunch the panes; no agent, no recap: the next message starts from scratch").into(),
         }
@@ -477,21 +445,18 @@ impl ManageView {
             KeyCode::Up | KeyCode::Char('k') => self.step = Step::Declutter { idx: idx.saturating_sub(1) },
             KeyCode::Down | KeyCode::Char('j') => self.step = Step::Declutter { idx: (idx + 1).min(last) },
             KeyCode::Char('o') => return Some(Outcome::Declutter(!d.on)),
-            KeyCode::Char('r') => return Some(Outcome::ResetLevels),
-            // Space: the next level, for this thread only.
+            KeyCode::Char('r') => return Some(Outcome::ResetDeclutter),
+            KeyCode::Char('w') => {
+                let next = match d.when {
+                    DeclutterWhen::Team => DeclutterWhen::Always,
+                    DeclutterWhen::Always => DeclutterWhen::Never,
+                    DeclutterWhen::Never => DeclutterWhen::Team,
+                };
+                return Some(Outcome::DeclutterWhen(next));
+            }
             KeyCode::Char(' ') | KeyCode::Enter => {
                 let row = row?;
-                let level = match row.level {
-                    Declutter::Everything => Declutter::Outcomes,
-                    Declutter::Outcomes => Declutter::Replies,
-                    Declutter::Replies => Declutter::Everything,
-                };
-                return Some(Outcome::Level { agent: row.agent.clone(), level: Some(level) });
-            }
-            KeyCode::Char('u') => return Some(Outcome::Level { agent: row?.agent.clone(), level: None }),
-            KeyCode::Char('p') => {
-                let row = row?;
-                return Some(Outcome::DefaultLevel { agent: row.agent.clone(), level: row.level });
+                return Some(Outcome::Visibility { agent: row.agent.clone(), to: row.visibility.next() });
             }
             _ => {}
         }
@@ -807,65 +772,40 @@ fn render_totals(rows: &mut Rows, d: &ManageData, width: usize) {
     rows.push(Line::from(spans));
 }
 
-/// What a decluttered thread is hiding, in words: the kinds and how many,
-/// or that there is nothing of those kinds to hide.
-fn hiding(h: &crate::declutter::Hidden) -> String {
-    if h.is_empty() { t!("nothing yet").to_string() } else { h.label() }
-}
-
-/// The declutter step: the switch, every agent with its level and where it
-/// comes from, what the selected agent's level shows and hides, and what it
-/// last said in the work a decluttered thread hides.
+/// The declutter step: the switch, when it is on by itself, every agent with
+/// what the thread shows of it, and the last thing the selected one said.
 fn render_declutter(rows: &mut Rows, v: &ManageView, d: &DeclutterData, idx: usize, width: usize) {
-    let state = if d.on { t!("on · hiding {what}", what = hiding(&d.hidden)) } else { t!("off · the thread shows everything").to_string() };
-    rows.push(Line::from(vec![
-        Span::styled(format!("{}  ", t!("Declutter")), theme::accent_bold()),
-        Span::styled(ellipsize(&state, width.saturating_sub(text_width(t!("Declutter")) + 2)), if d.on { theme::accent() } else { theme::dim() }),
-    ]));
+    let state = match (d.on, d.switched) {
+        (true, true) => t!("on · switched on here"),
+        (true, false) => t!("on"),
+        (false, true) => t!("off · switched off here"),
+        (false, false) => t!("off"),
+    };
+    let mut line = |label: &str, text: &str, style: Style| {
+        let room = width.saturating_sub(text_width(label) + 2);
+        rows.push(Line::from(vec![Span::styled(format!("{label}  "), theme::accent_bold()), Span::styled(ellipsize(text, room), style)]));
+    };
+    line(t!("Declutter"), state, if d.on { theme::accent() } else { theme::dim() });
+    line(t!("On by itself"), when_label(d.when), theme::dim());
     // What the last change did, where the eye already is.
     rows.push(Line::from(Span::styled(v.data.note.clone().unwrap_or_default(), theme::accent())));
-    let name_w = d.rows.iter().map(|r| text_width(&r.agent)).max().unwrap_or(0);
-    let level_w = Declutter::ALL.iter().map(|l| text_width(l.as_str())).max().unwrap_or(0);
-    let source_w = [LevelSource::Default, LevelSource::Agent, LevelSource::Thread].iter().map(|s| text_width(s.label())).max().unwrap_or(0);
+    let name_w = d.rows.iter().map(|r| text_width(&r.agent)).max().unwrap_or(0) + 2;
+    let shows_w = [Visibility::Status, Visibility::Replies, Visibility::Steps].map(|v| text_width(visibility_label(v))).into_iter().max().unwrap_or(0) + 2;
     for (i, r) in d.rows.iter().enumerate() {
         let sel = i == idx;
-        let lead = 2 + name_w + 2 + level_w + 2 + source_w + 2;
-        let room = width.saturating_sub(lead);
-        // The latest stretch of this agent: how much of it is hidden, by
-        // kind, then what it last said or did there.  The counts are kept
-        // whole; the words give way.
-        let counts = r.hidden.label();
-        let words = r.said.as_deref().map(crate::view::thread_view::one_line).or_else(|| r.did.clone());
-        let latest = match (counts.is_empty(), words) {
-            (true, _) if r.level == Declutter::Everything => t!("latest work shows in full").to_string(),
-            (true, _) => t!("latest work: no updates or tool calls").to_string(),
-            (false, Some(words)) => {
-                let lead = t!("hiding {what}", what = counts);
-                let words_room = room.saturating_sub(text_width(&lead) + 3);
-                if words_room < 8 { lead } else { format!("{lead} · {}", ellipsize(&words, words_room)) }
-            }
-            (false, None) => t!("hiding {what}", what = counts),
-        };
+        let said = r.said.as_deref().map(crate::strip::one_line).unwrap_or_default();
+        let bold = if sel { ratatui::style::Modifier::BOLD } else { ratatui::style::Modifier::empty() };
         rows.push(Line::from(vec![
             Span::styled(if sel { "› " } else { "  " }, theme::accent()),
-            Span::styled(pad_end(&r.agent.to_lowercase(), name_w + 2), Style::default().fg(theme::agent_color(r.color)).add_modifier(if sel { ratatui::style::Modifier::BOLD } else { ratatui::style::Modifier::empty() })),
-            Span::styled(pad_end(r.level.as_str(), level_w + 2), if sel { theme::accent_bold() } else { theme::bold() }),
-            Span::styled(pad_end(r.source.label(), source_w + 2), theme::dim()),
-            Span::styled(ellipsize(&latest, room), if sel { Style::default() } else { theme::dim() }),
+            Span::styled(pad_end(&r.agent.to_lowercase(), name_w), Style::default().fg(theme::agent_color(r.color)).add_modifier(bold)),
+            Span::styled(pad_end(visibility_label(r.visibility), shows_w), if r.visibility == Visibility::Status { theme::dim() } else { theme::accent() }),
+            Span::styled(ellipsize(&said, width.saturating_sub(2 + name_w + shows_w)), if sel { Style::default() } else { theme::dim() }),
         ]));
     }
-    let Some(r) = d.rows.get(idx) else { return };
-    // The selected agent's level, spelled out in the kinds the counts use.
+    // The selected agent's last message, opened as far as the pane goes.
+    let Some((r, said)) = d.rows.get(idx).and_then(|r| Some((r, r.said.as_ref()?))) else { return };
     rows.push(Line::default());
-    let (shows, hides) = level_legend(r.level);
-    let lead = format!("{}: ", r.level.as_str());
-    let room = width.saturating_sub(text_width(&lead));
-    rows.push(Line::from(vec![Span::styled(lead.clone(), theme::bold()), Span::styled(ellipsize(&shows, room), theme::dim())]));
-    rows.push(Line::from(vec![Span::raw(" ".repeat(text_width(&lead))), Span::styled(ellipsize(&hides, room), theme::dim())]));
-    // And the selected agent, opened: its latest hidden update, as far as the pane goes.
-    let Some(said) = &r.said else { return };
-    rows.push(Line::default());
-    rows.push(Line::from(Span::styled(t!("{agent}'s latest hidden message:", agent = r.agent.to_lowercase()), theme::dim())));
+    rows.push(Line::from(Span::styled(t!("the last thing {agent} said:", agent = r.agent.to_lowercase()), theme::dim())));
     // Leave the footer its row.
     let left = usize::from((rows.area.y + rows.area.height).saturating_sub(rows.y)).saturating_sub(1);
     let lines: Vec<String> = said.lines().flat_map(|l| crate::view::thread_view::wrap(l, width.saturating_sub(2))).collect();
@@ -934,7 +874,7 @@ fn footer_line(v: &ManageView) -> Line<'static> {
         }
         Step::Rename(text) => Line::from(vec![Span::styled(format!("{} ", t!("title:")), theme::accent()), Span::raw(text.clone()), Span::styled("▏", theme::accent())]),
         Step::PickAgent { .. } | Step::PickHost { .. } | Step::AgentActions { .. } => Line::from(Span::styled(t!("↑↓ choose  ⏎ pick  Esc back"), theme::dim())),
-        Step::Declutter { .. } => Line::from(Span::styled(t!("↑↓ agent  Space level  u unset  p make default  r reset  o on/off  Esc"), theme::dim())),
+        Step::Declutter { .. } => Line::from(Span::styled(t!("↑↓ agent  Space level  o on/off  w when  r reset  Esc"), theme::dim())),
         Step::Menu => match &v.data.note {
             Some(n) => Line::from(Span::styled(n.clone(), theme::accent())),
             None => Line::from(Span::styled(t!("↑↓ choose  ⏎ go  Esc close"), theme::dim())),
@@ -958,7 +898,7 @@ pub fn confirm_question(o: &Outcome) -> String {
         Outcome::Rename(title) => t!("rename to {title}?", title = title),
         Outcome::HardReset => t!("hard reset: end every session, relaunch the panes, start nobody; the conversation is not carried over?").into(),
         // Declutter changes are a view's: carried out without asking.
-        Outcome::Close | Outcome::Declutter(_) | Outcome::Level { .. } | Outcome::DefaultLevel { .. } | Outcome::ResetLevels => String::new(),
+        Outcome::Close | Outcome::Declutter(_) | Outcome::Visibility { .. } | Outcome::DeclutterWhen(_) | Outcome::ResetDeclutter => String::new(),
     }
 }
 
@@ -1118,25 +1058,13 @@ mod tests {
     }
 
     fn decluttered() -> ManageData {
-        let row = |agent: &str, level, source, said: Option<&str>, hidden| DeclutterRow {
-            agent: agent.into(),
-            color: None,
-            level,
-            source,
-            said: said.map(str::to_string),
-            did: None,
-            hidden,
-        };
-        let none = crate::declutter::Hidden::default();
-        let sols = crate::declutter::Hidden { updates: 8, reports: 1, agent_messages: 0, tool_calls: 14 };
+        let row = |agent: &str, visibility, said: Option<&str>| DeclutterRow { agent: agent.into(), color: None, visibility, said: said.map(str::to_string) };
         ManageData {
             declutter: Some(DeclutterData {
                 on: true,
-                hidden: crate::declutter::Hidden { updates: 30, reports: 4, agent_messages: 6, tool_calls: 200 },
-                rows: vec![
-                    row("atlas", Declutter::Outcomes, LevelSource::Default, None, none),
-                    row("nova", Declutter::Replies, LevelSource::Agent, Some("All green.\nThe flaky test is gone."), sols),
-                ],
+                switched: false,
+                when: DeclutterWhen::Team,
+                rows: vec![row("atlas", Visibility::Status, None), row("nova", Visibility::Steps, Some("**All green.**\nThe flaky test is gone."))],
             }),
             ..data()
         }
@@ -1151,26 +1079,29 @@ mod tests {
 
         let mut v = ManageView::new(decluttered());
         assert!(v.actions().contains(&Action::Declutter));
-        assert!(v.describe(Action::Declutter).contains("30 updates"), "{}", v.describe(Action::Declutter));
+        assert!(v.describe(Action::Declutter).starts_with("on: "), "{}", v.describe(Action::Declutter));
         v.handle_key(key(KeyCode::Char('d')));
         assert_eq!(v.step, Step::Declutter { idx: 0 });
     }
 
     #[test]
-    fn the_declutter_step_changes_levels_without_asking_and_stays_open() {
+    fn the_declutter_step_changes_settings_without_asking_and_stays_open() {
         let mut v = ManageView::new(decluttered());
         v.step = Step::Declutter { idx: 0 };
         assert_eq!(v.handle_key(key(KeyCode::Char('o'))), Some(Outcome::Declutter(false)));
-        assert_eq!(v.handle_key(key(KeyCode::Char(' '))), Some(Outcome::Level { agent: "atlas".into(), level: Some(Declutter::Replies) }));
+        assert_eq!(v.handle_key(key(KeyCode::Char(' '))), Some(Outcome::Visibility { agent: "atlas".into(), to: Visibility::Replies }));
         v.handle_key(key(KeyCode::Down));
         v.handle_key(key(KeyCode::Down)); // stops at the last agent
         assert_eq!(v.step, Step::Declutter { idx: 1 });
-        assert_eq!(v.handle_key(key(KeyCode::Char(' '))), Some(Outcome::Level { agent: "nova".into(), level: Some(Declutter::Everything) }));
-        assert_eq!(v.handle_key(key(KeyCode::Char('u'))), Some(Outcome::Level { agent: "nova".into(), level: None }));
-        assert_eq!(v.handle_key(key(KeyCode::Char('p'))), Some(Outcome::DefaultLevel { agent: "nova".into(), level: Declutter::Replies }));
-        assert_eq!(v.handle_key(key(KeyCode::Char('r'))), Some(Outcome::ResetLevels));
+        assert_eq!(v.handle_key(key(KeyCode::Char(' '))), Some(Outcome::Visibility { agent: "nova".into(), to: Visibility::Status }));
+        // `w` goes round the defaults.
+        for (now, next) in [(DeclutterWhen::Team, DeclutterWhen::Always), (DeclutterWhen::Always, DeclutterWhen::Never), (DeclutterWhen::Never, DeclutterWhen::Team)] {
+            v.data.declutter.as_mut().unwrap().when = now;
+            assert_eq!(v.handle_key(key(KeyCode::Char('w'))), Some(Outcome::DeclutterWhen(next)));
+        }
+        assert_eq!(v.handle_key(key(KeyCode::Char('r'))), Some(Outcome::ResetDeclutter));
         assert_eq!(v.step, Step::Declutter { idx: 1 }, "every change leaves the step open");
-        for o in [Outcome::Declutter(true), Outcome::ResetLevels, Outcome::Level { agent: "nova".into(), level: None }] {
+        for o in [Outcome::Declutter(true), Outcome::ResetDeclutter, Outcome::Visibility { agent: "nova".into(), to: Visibility::Replies }, Outcome::DeclutterWhen(DeclutterWhen::Never)] {
             assert!(o.is_declutter() && confirm_question(&o).is_empty());
         }
         assert!(!Outcome::Settle.is_declutter());
@@ -1181,29 +1112,26 @@ mod tests {
         v.step = Step::Declutter { idx: 1 };
         let mut fewer = decluttered().declutter.unwrap();
         fewer.rows.pop();
-        v.apply_declutter(Some(fewer), "nova: back to its own level".into());
-        assert_eq!((v.step.clone(), v.data.note.as_deref()), (Step::Declutter { idx: 0 }, Some("nova: back to its own level")));
+        v.apply_declutter(Some(fewer), "nova: status".into());
+        assert_eq!((v.step.clone(), v.data.note.as_deref()), (Step::Declutter { idx: 0 }, Some("nova: status")));
         // Data that couldn't be read again leaves what was there.
         v.apply_declutter(None, String::new());
         assert_eq!((v.data.declutter.as_ref().map(|d| d.rows.len()), v.data.note.clone()), (Some(1), None));
     }
 
     #[test]
-    fn the_declutter_step_says_what_is_hidden_by_kind_and_what_the_level_means() {
+    fn the_declutter_step_says_what_shows_of_each_agent_and_when_it_is_on() {
         let mut v = ManageView::new(decluttered());
         v.step = Step::Declutter { idx: 1 };
-        v.data.note = Some("nova: replies on every thread".into());
-        let mut terminal = Terminal::new(TestBackend::new(110, 18)).unwrap();
+        v.data.note = Some("nova: its messages show".into());
+        let mut terminal = Terminal::new(TestBackend::new(60, 18)).unwrap();
         terminal.draw(|f| render(f, &v)).unwrap();
         let buf = terminal.backend().buffer().clone();
-        let text: Vec<String> = (0..18).map(|y| (0..110).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect();
+        let text: Vec<String> = (0..18).map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect();
         let all = text.join("\n");
-        assert!(all.contains("Declutter  on · hiding 30 updates · 4 reports · 6 agent messages · 200 tool calls"), "{all}");
-        assert!(all.contains("nova: replies on every thread"), "the last change, under the header: {all}");
-        assert!(all.contains("  atlas  outcomes    default      latest work: no updates or tool calls"), "{all}");
-        assert!(all.contains("› nova   replies     its own      hiding 8 updates · 1 report · 14 tool calls · All green. …"), "{all}");
-        assert!(all.contains("replies: shows replies to you\n         hides reports to other agents, updates, agent messages, tool calls"), "{all}");
-        assert!(all.contains("nova's latest hidden message:") && all.contains("  All green.") && all.contains("  The flaky test is gone."), "{all}");
-        assert!(text[17].contains("Space level"), "the footer keeps its keys: {all}");
+        assert!(all.contains("Declutter  on\nOn by itself  in threads with two or more agents\nnova: its messages show\n"), "{all}");
+        assert!(all.contains("  atlas  status\n") && all.contains("› nova   steps    All green."), "{all}");
+        assert!(all.contains("the last thing nova said:\n  **All green.**\n  The flaky test is gone."), "{all}");
+        assert!(text[17].contains("w when  r reset  Esc"), "the footer keeps its keys: {all}");
     }
 }

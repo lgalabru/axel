@@ -361,6 +361,8 @@ pub fn run_inline(screen: Option<ScreenArg>, thread: Option<String>) -> Result<(
     let open_directory = |thread: &str| super::directory::open(&ctx, thread);
     // From the usage pane, `i` opens the inspector as its own large pane.
     let open_inspector = || toggle_inspect(None);
+    let open_work = |thread: &str, agent: &str| open_agent_work(&ctx, thread, agent);
+    let open_work_ref: Option<&axel_tui::OpenWorkFn> = if ctx.rex.is_some() { Some(&open_work) } else { None };
     let open_inspector_ref: Option<&dyn Fn() -> Result<()>> = if ctx.rex.is_some() { Some(&open_inspector) } else { None };
     let deps = Deps {
         store: &ctx.store,
@@ -375,7 +377,7 @@ pub fn run_inline(screen: Option<ScreenArg>, thread: Option<String>) -> Result<(
         fit_prompt: fit_prompt_ref,
         manage_thread: Some(&manage_thread),
         open_controls: None,
-        start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_inspector: open_inspector_ref,
+        start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_work: open_work_ref, open_inspector: open_inspector_ref,
     };
     let outcome = axel_tui::run(deps, initial)?;
     finish(&ctx, outcome, peer.as_ref())
@@ -1057,9 +1059,11 @@ pub fn run_compose(thread_id: &str) -> Result<()> {
         }
     };
     let open_terminal = |thread_id: &str| open_thread_terminal(&ctx, thread_id);
+    let open_work = |thread: &str, agent: &str| open_agent_work(&ctx, thread, agent);
+    let open_work_ref: Option<&axel_tui::OpenWorkFn> = if ctx.rex.is_some() { Some(&open_work) } else { None };
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
     let open_directory = |thread: &str| super::directory::open(&ctx, thread);
-    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: Some(&open_controls), start_swarm: Some(&start_swarm), open_terminal: Some(&open_terminal), open_directory: Some(&open_directory), open_inspector: None };
+    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: Some(&open_controls), start_swarm: Some(&start_swarm), open_terminal: Some(&open_terminal), open_directory: Some(&open_directory), open_work: open_work_ref, open_inspector: None };
     let (stream, usage) = ctx.rex.as_ref().map(composer_neighbours).unwrap_or_default();
     if let (Some(rex), Some(stream), Some(usage)) = (&ctx.rex, &stream, &usage) {
         fit_usage_pane(rex, usage, stream);
@@ -1278,7 +1282,7 @@ pub fn run_ask(thread_id: &str, item_id: &str) -> Result<()> {
     let runtime_label = |h: &axel_store::Harness| launch::runtime_label(h);
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
     let open_directory = |thread: &str| super::directory::open(&ctx, thread);
-    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_inspector: None };
+    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_work: None, open_inspector: None };
     // A session host runs outside any Rex terminal: asking needs only the server.
     let server = match &ctx.rex {
         Some(rex) => rex.env().server.clone(),
@@ -1433,6 +1437,12 @@ pub(super) fn open_controls(rex: &axel_rex::Rex, thread_id: &str) {
     }
 }
 
+/// Everything an agent did on a thread, in a floating pane.
+fn open_agent_work(ctx: &Ctx, thread_id: &str, agent: &str) -> Result<()> {
+    let rex = ctx.rex.as_ref().context(t!("floating terminals need Rex"))?;
+    super::links::open_work(rex, thread_id, agent)
+}
+
 /// The owner's shell, at the same project or worktree the thread works in.
 fn open_thread_terminal(ctx: &Ctx, thread_id: &str) -> Result<()> {
     let rex = ctx.rex.as_ref().context(t!("floating terminals need Rex"))?;
@@ -1456,7 +1466,7 @@ pub fn run_answer(thread_id: &str, item_id: &str) -> Result<()> {
     let runtime_label = |h: &axel_store::Harness| launch::runtime_label(h);
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
     let open_directory = |thread: &str| super::directory::open(&ctx, thread);
-    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_inspector: None };
+    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_work: None, open_inspector: None };
     let res = axel_tui::run_answer(deps, thread_id, item_id);
     close_own_layer(&ctx);
     res

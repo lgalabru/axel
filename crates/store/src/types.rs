@@ -181,20 +181,51 @@ str_enum! {
 }
 
 str_enum! {
-    /// What a decluttered thread still shows of one agent (RFD 0008).  The
-    /// owner's own messages, pending and answered requests and errors show
-    /// at every level.
+    /// When a thread nobody switched by hand is shown decluttered (RFD 0008).
     #[derive(Default)]
-    Declutter {
-        /// Everything, as with declutter off.
-        Everything => "everything",
-        /// What each finished turn came to: its last assistant message,
-        /// whether a reply to the owner or a report to another agent.
+    DeclutterWhen {
+        /// With two or more agents on it: there is other agents' work to
+        /// hold back.
         #[default]
-        Outcomes => "outcomes",
-        /// Replies to the owner only: the last assistant message of
-        /// finished turns the owner started.
-        Replies => "replies",
+        Team => "team",
+        Always => "always",
+        Never => "never",
+    }
+}
+
+/// How much of an agent a decluttered thread shows (RFD 0008), each level
+/// with what the one before it does.  What waits for the owner, what went
+/// wrong and what answers the owner shows at every level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Visibility {
+    /// How it is doing, on the strip.
+    #[default]
+    Status,
+    /// What each of its finished turns came to.
+    Replies,
+    /// All it is asked, says and does, as it happens.
+    Steps,
+}
+
+impl Visibility {
+    /// One level up, and from the last one back to the first.
+    pub fn next(self) -> Visibility {
+        match self {
+            Visibility::Status => Visibility::Replies,
+            Visibility::Replies => Visibility::Steps,
+            Visibility::Steps => Visibility::Status,
+        }
+    }
+}
+
+impl DeclutterWhen {
+    /// Whether a thread with `agents` agents on it is decluttered.
+    pub fn applies(self, agents: usize) -> bool {
+        match self {
+            DeclutterWhen::Team => agents > 1,
+            DeclutterWhen::Always => true,
+            DeclutterWhen::Never => false,
+        }
     }
 }
 

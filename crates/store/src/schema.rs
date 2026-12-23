@@ -622,10 +622,11 @@ const MIGRATIONS: &[&str] = &[
     // v17: declutter (RFD 0008).  These tables are local-only, never an
     // envelope: how one person looks at a thread on this machine.
     // `thread_views` holds the switch the composer flips and the stream
-    // reads; `agent_declutter` holds what a decluttered thread shows of an
-    // agent by default (no row: the default level); `thread_agent_declutter`
-    // holds what one thread shows of it instead, set by mentioning the agent
-    // or from the composer's activity strip.
+    // reads, and under the id `*` the default for threads without a row.
+    // `thread_agent_declutter` holds the agents a decluttered thread shows
+    // more of than their status: `results`, or `work` for everything.
+    // `agent_declutter` and the other levels belong to declutter's first
+    // version: nothing reads them now.
     r#"
     CREATE TABLE thread_views (
         thread_id  TEXT PRIMARY KEY,

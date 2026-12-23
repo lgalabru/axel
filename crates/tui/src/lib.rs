@@ -13,6 +13,7 @@ mod app;
 pub mod attach;
 mod compose;
 mod stream;
+pub mod strip;
 mod updates;
 pub use updates::start as start_update_check;
 pub mod dashboard;
@@ -53,6 +54,12 @@ pub use util::{relative_time, slugify};
 /// web pane renders too (`axel web`, RFD 0007), so both views agree.
 pub fn load_thread_data(store: &axel_store::Store, owner_pk: &str, thread_id: &str) -> anyhow::Result<model::ThreadData> {
     glue::load_thread(store, owner_pk, thread_id, util::now_secs())
+}
+
+/// The thread as the agent named `agent` worked on it: what ↑ on an agent
+/// of a decluttered thread opens.
+pub fn load_agent_work(store: &axel_store::Store, owner_pk: &str, thread_id: &str, agent: &str) -> anyhow::Result<model::ThreadData> {
+    glue::load_agent_work(store, owner_pk, thread_id, agent, util::now_secs())
 }
 
 /// What the tokens pane shows for one thread: spend per agent, its last
@@ -124,6 +131,9 @@ pub type ManageThreadFn<'a> = dyn Fn(&str, ThreadOp) -> anyhow::Result<()> + 'a;
 /// `open_thread(thread_id)`: show a thread outside this TUI.
 pub type OpenThreadFn<'a> = dyn Fn(&str) -> anyhow::Result<()> + 'a;
 
+/// `open_work(thread_id, agent_name)`: show an agent's work outside this TUI.
+pub type OpenWorkFn<'a> = dyn Fn(&str, &str) -> anyhow::Result<()> + 'a;
+
 /// `summon(thread_id, agent_name, text, attachments) -> session_id`.
 pub type SummonFn<'a> = dyn Fn(&str, &str, &str, &[PathBuf]) -> anyhow::Result<String> + 'a;
 
@@ -163,6 +173,9 @@ pub struct Deps<'a> {
     pub open_terminal: Option<&'a OpenThreadFn<'a>>,
     /// Open the thread's current worktree or project in the system file manager.
     pub open_directory: Option<&'a OpenThreadFn<'a>>,
+    /// Open everything an agent did on a thread, `(thread_id, agent name)`:
+    /// ↑ on the agent in a decluttered thread.  `None` outside Rex.
+    pub open_work: Option<&'a OpenWorkFn<'a>>,
     /// Open the token inspector outside this TUI (from the usage pane: a
     /// large floating pane). `None`, or an error, opens it here instead.
     pub open_inspector: Option<&'a dyn Fn() -> anyhow::Result<()>>,

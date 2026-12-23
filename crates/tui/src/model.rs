@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-pub use axel_store::{AgentColor, Declutter, Harness, RuntimeMode, StatusState};
+pub use axel_store::{AgentColor, DeclutterWhen, Harness, RuntimeMode, StatusState, Visibility};
 
 /// A project the "Where?" step can pick.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -302,6 +302,39 @@ pub struct ThreadItem {
     pub steering: bool,
 }
 
+/// What a message one agent sent another is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relay {
+    /// It starts a turn, and the answer goes back to the sender.
+    Ask,
+    /// The answer to a message of the recipient's.
+    Answer,
+    /// Read with the next turn; it starts none.
+    Note,
+}
+
+/// A message sent into a session: who started which turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// The item's id.
+    pub id: String,
+    pub session_id: String,
+    pub turn: i64,
+    /// Unix milliseconds.
+    pub at_ms: i64,
+    /// The agent whose session it went into.
+    pub to: String,
+    /// The agent that sent it; `None` for a person.
+    pub from: Option<String>,
+    /// What an agent's message is; `None` for a person's, and for one stored
+    /// before hosts recorded it.
+    pub relay: Option<Relay>,
+    /// Not read yet: it waits for its turn.
+    pub queued: bool,
+    /// How it starts.
+    pub text: String,
+}
+
 /// A session of the thread that has not ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveSession {
@@ -313,7 +346,8 @@ pub struct LiveSession {
     pub mode: RuntimeMode,
     /// The remote host it runs on; `None` when it runs on this machine.
     pub host: Option<String>,
-    /// When its agent last replied on the thread (Unix ms).
+    /// When its agent last spoke to the owner (Unix ms): its newest reply,
+    /// not what it said along the way or to other agents.
     pub last_reply_at: Option<i64>,
 }
 
@@ -338,9 +372,15 @@ pub struct ThreadData {
     pub known_agents: Vec<(String, Option<AgentColor>)>,
     /// Whether the thread is shown decluttered (RFD 0008): ^O in the composer.
     pub declutter: bool,
-    /// What a decluttered thread shows of each agent the owner set a level
-    /// for, by name; everyone else is at [`Declutter::default`].
-    pub declutter_levels: Vec<(String, Declutter)>,
+    /// The agents (names) a decluttered thread shows more of than their
+    /// status, and how much.
+    pub visibility: Vec<(String, Visibility)>,
+    /// Every message sent into a session of the thread, oldest first, over
+    /// the whole thread: who started a turn decides what declutter shows of
+    /// it, and a long turn outlives the newest items.
+    pub sent: Vec<Sent>,
+    /// When this was read (Unix ms).
+    pub now_ms: i64,
 }
 
 /// What the usage pane shows: spend per agent and per thread, over the last
