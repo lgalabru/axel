@@ -193,6 +193,9 @@ pub enum ThreadAction {
     Back,
     OpenLog(String),
     Send { session_id: String, cmd: SendCommand },
+    /// Tab on a `/command`: fetch this session's slash commands, then hand
+    /// them to [`ThreadView::commands_loaded`], which opens the list.
+    LoadCommands { session_id: String },
     Summon { thread_id: String, agent: String, text: String, attachments: Vec<PathBuf> },
     /// Ctrl+D: the thread controls (reset, move, settle, archive, stop, rename).
     Manage,
@@ -323,6 +326,11 @@ pub struct ThreadView {
     pub update_hint: Option<String>,
     /// Agent suggestions for the `@name` being typed in the composer.
     pub mention: crate::mention::MentionMenu,
+    /// Command suggestions for the `/command` being typed in the composer.
+    pub slash: crate::slash::SlashMenu,
+    /// The slash commands of `commands_for` (a session id), as last fetched.
+    commands: Vec<crate::slash::SlashCommand>,
+    commands_for: Option<String>,
 }
 
 impl ThreadView {
@@ -354,6 +362,9 @@ impl ThreadView {
             compose_only: false,
             update_hint: None,
             mention: crate::mention::MentionMenu::default(),
+            slash: crate::slash::SlashMenu::default(),
+            commands: Vec::new(),
+            commands_for: None,
         };
         v.cursor = v.rows().len().saturating_sub(1);
         v
@@ -860,6 +871,13 @@ impl ThreadView {
         if ctrl && key.code == KeyCode::Char('o') {
             return self.toggle_declutter();
         }
+        // A `/command` being typed: the same, with the agent's commands.
+        if self.focus == Focus::Composer
+            && let Some(action) = self.slash_key(key)
+        {
+            self.hist_pos = None;
+            return action;
+        }
         // An `@name` being typed: its suggestions take ↑↓, Tab, Enter and Esc.
         if self.focus == Focus::Composer {
             let names = self.mention_names();
@@ -972,6 +990,53 @@ impl ThreadView {
     /// The session the composer talks to (and Shift+Tab switches the mode of).
     pub fn mode_session(&self) -> Option<&crate::model::LiveSession> {
         reply_target(&self.data)
+    }
+
+    /// A key for the `/command` list: `Some` when it took the key.  Tab on a
+    /// `/command` first fetches the commands of the session the text would
+    /// go to, unless they are here already.
+    fn slash_key(&mut self, key: KeyEvent) -> Option<ThreadAction> {
+        let tab = key.code == KeyCode::Tab && key.modifiers.is_empty();
+        if tab
+            && self.composer.command_at_cursor().is_some()
+            && self.slash_options().is_empty()
+            && let Some(id) = self.mode_session().map(|s| s.id.clone())
+            && (self.commands_for.as_deref() != Some(&id) || self.commands.is_empty())
+        {
+            return Some(ThreadAction::LoadCommands { session_id: id });
+        }
+        let commands = self.slash_commands();
+        self.slash.handle_key(key, &mut self.composer, &commands).then_some(ThreadAction::None)
+    }
+
+    /// The commands [`ThreadAction::LoadCommands`] fetched for `session_id`
+    /// (empty when its host has none or can't tell): kept, and the list opens.
+    pub fn commands_loaded(&mut self, session_id: &str, commands: Vec<crate::slash::SlashCommand>) {
+        self.commands = commands;
+        self.commands_for = Some(session_id.to_string());
+        if self.slash.can_open(&self.composer, &self.slash_commands()) {
+            self.slash.open();
+        } else if self.commands.is_empty() {
+            self.set_status(t!("no slash commands from this agent yet"));
+        }
+    }
+
+    /// What a `/command` can be: the agent's commands, then Axel's own `/swarm`.
+    pub fn slash_commands(&self) -> Vec<crate::slash::SlashCommand> {
+        let fresh = self.mode_session().is_some_and(|s| self.commands_for.as_deref() == Some(&s.id));
+        let mut out = if fresh { self.commands.clone() } else { Vec::new() };
+        if !out.iter().any(|c| c.name == "swarm") {
+            out.push(crate::slash::SlashCommand { name: "swarm".into(), description: t!("start a research swarm").into(), hint: Some("agents $budget brief".into()) });
+        }
+        out
+    }
+
+    /// Commands suggested for the `/command` at the composer's cursor.
+    pub fn slash_options(&self) -> Vec<crate::slash::SlashCommand> {
+        if self.focus != Focus::Composer {
+            return Vec::new();
+        }
+        self.slash.options(&self.composer, &self.slash_commands()).into_iter().cloned().collect()
     }
 
     /// Agents an `@name` can name: the thread's, then every other local agent.
@@ -1500,6 +1565,7 @@ impl ThreadView {
     pub fn help(&self) -> Vec<(&'static str, &'static str)> {
         match self.focus {
             Focus::Composer if !self.mention_options().is_empty() => vec![("↑↓", t!("pick")), ("Tab", t!("mention")), ("Esc", t!("dismiss"))],
+            Focus::Composer if !self.slash_options().is_empty() => vec![("↑↓", t!("pick")), ("Tab", t!("insert")), ("Esc", t!("dismiss"))],
             Focus::Composer => {
                 let queued = !self.queued().is_empty();
                 if self.editing.is_some() {
@@ -1961,6 +2027,51 @@ mod tests {
         assert_eq!(v.handle_key(key(KeyCode::Esc)), ThreadAction::None);
         assert_eq!(v.focus, Focus::Composer, "Esc hides the list and stays in the composer");
         assert!(v.mention_options().is_empty());
+    }
+
+    #[test]
+    fn tab_on_a_slash_fetches_the_targets_commands_then_completes_one() {
+        let mut d = data();
+        d.live_sessions = vec![crate::model::LiveSession {
+            id: "S1".into(),
+            agent_name: "Atlas".into(),
+            managed: true,
+            started_at: 1,
+            mode: RuntimeMode::Autopilot,
+            host: None,
+            last_reply_at: None,
+        }];
+        let mut v = ThreadView::new("T1", d);
+        v.focus = Focus::Composer;
+        v.composer.set_text("/co");
+        assert_eq!(v.handle_key(key(KeyCode::Tab)), ThreadAction::LoadCommands { session_id: "S1".into() });
+        let cmd = |n: &str| crate::slash::SlashCommand { name: n.into(), description: String::new(), hint: None };
+        v.commands_loaded("S1", vec![cmd("compact"), cmd("context"), cmd("model")]);
+        let shown: Vec<String> = v.slash_options().into_iter().map(|c| c.name).collect();
+        assert_eq!(shown, ["compact", "context"]);
+        assert_eq!(v.help()[1].1, t!("insert"));
+        assert_eq!(v.handle_key(key(KeyCode::Down)), ThreadAction::None);
+        assert_eq!(v.handle_key(key(KeyCode::Tab)), ThreadAction::None);
+        assert_eq!(v.composer.text(), "/context ");
+        assert!(v.slash_options().is_empty());
+        // Fetched once per session: the next Tab opens the list right away.
+        v.composer.set_text("/");
+        assert_eq!(v.handle_key(key(KeyCode::Tab)), ThreadAction::None);
+        let shown: Vec<String> = v.slash_options().into_iter().map(|c| c.name).collect();
+        assert_eq!(shown, ["compact", "context", "model", "swarm"], "Axel's own /swarm comes last");
+    }
+
+    #[test]
+    fn with_no_agent_live_the_slash_list_offers_swarm() {
+        let mut d = data();
+        d.live_sessions.clear();
+        let mut v = ThreadView::new("T1", d);
+        v.focus = Focus::Composer;
+        v.composer.set_text("/sw");
+        assert_eq!(v.handle_key(key(KeyCode::Tab)), ThreadAction::None);
+        assert_eq!(v.slash_options().into_iter().map(|c| c.name).collect::<Vec<_>>(), ["swarm"]);
+        assert_eq!(v.handle_key(key(KeyCode::Enter)), ThreadAction::None);
+        assert_eq!(v.composer.text(), "/swarm ");
     }
 
     #[test]

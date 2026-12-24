@@ -30,7 +30,7 @@ use crate::usage::{AgyWindow, TurnUsage, agy_limits};
 use crate::attach::{self, PromptCaps};
 use crate::log::FrameLog;
 use crate::policy::{self, Decision, ToolKind};
-use crate::socket::{Command, Reply, Sender};
+use crate::socket::{Command, Reply, Sender, SlashCommand};
 use crate::transport;
 
 /// Everything `run_host` needs to know about the session it hosts.
@@ -874,6 +874,9 @@ struct Host<W: Write> {
     can_steer: bool,
     /// Prompts sent into the running turn and not taken in yet, oldest first.
     steering: VecDeque<Queued>,
+    /// The slash commands the adapter offers (`available_commands_update`),
+    /// newest list; the composer's `/` menu asks for them ([`Command::Commands`]).
+    commands: Vec<SlashCommand>,
     /// The runtime mode the fs handler reads (kept equal to `cfg.runtime_mode`).
     mode_cell: Arc<std::sync::Mutex<RuntimeMode>>,
     /// What `session/new` said about native modes, for later switches.
@@ -934,6 +937,7 @@ impl<W: Write> Host<W> {
             queue: VecDeque::new(),
             can_steer: false,
             steering: VecDeque::new(),
+            commands: Vec::new(),
             mode_cell,
             native_modes: None,
             turn_from: None,
@@ -1490,6 +1494,7 @@ impl<W: Write> Host<W> {
                 },
                 Action::None,
             ),
+            Command::Commands => (Reply::Commands { commands: self.commands.clone() }, Action::None),
             Command::Stop => (Reply::Ok, Action::Stop),
         }
     }
@@ -2302,6 +2307,10 @@ impl<W: Write> Host<W> {
             }
             acp::SessionUpdate::Plan(plan) => self.on_plan(&plan),
             acp::SessionUpdate::UsageUpdate(u) => self.on_usage_update(&u),
+            acp::SessionUpdate::AvailableCommandsUpdate(u) => {
+                self.commands = u.available_commands.iter().map(slash_command).collect();
+                Ok(())
+            }
             other => {
                 let name = serde_json::to_value(&other)
                     .ok()
@@ -3092,6 +3101,15 @@ fn tool_status(status: acp::ToolCallStatus) -> ItemStatus {
 /// Kinds of tool that change files: their calls count as the turn's edits.
 fn edits_files(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Edit | ToolKind::Delete | ToolKind::Move)
+}
+
+/// One ACP command as the `/` menu shows it: name, description, input hint.
+fn slash_command(c: &acp::AvailableCommand) -> SlashCommand {
+    let hint = match &c.input {
+        Some(acp::AvailableCommandInput::Unstructured(input)) if !input.hint.trim().is_empty() => Some(input.hint.clone()),
+        _ => None,
+    };
+    SlashCommand { name: c.name.trim_start_matches('/').to_string(), description: c.description.clone(), hint }
 }
 
 fn block_text(b: &acp::ContentBlock) -> String {

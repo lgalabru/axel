@@ -570,8 +570,11 @@ pub async fn run_host(cfg: HostConfig, store: axel_store::Store, signer: axel_id
 //   - exits when socket `stop`, adapter exits, or stdin closes; then store.end_session(reason)
 
 pub mod socket {  // JSON lines over a unix socket
-    pub enum Command { Prompt { text: String, attachments, steer: bool, from: Option<Sender> }, Note { .. }, Steer { item_id }, Dequeue { item_id }, Edit { item_id, text }, SetMode { mode }, Cancel, Answer { item_id: String, option_id: String }, Status, Stop }
-    pub enum Reply { Ok, Queued { item_id }, Steering { item_id }, Status { state: axel_store::SessionState, turn: i64, pending: usize, queued: usize }, Error { message: String } }
+    pub enum Command { Prompt { text: String, attachments, steer: bool, from: Option<Sender> }, Note { .. }, Steer { item_id }, Dequeue { item_id }, Edit { item_id, text }, SetMode { mode }, Cancel, Answer { item_id: String, option_id: String }, Status, Commands, Stop }
+    pub enum Reply { Ok, Queued { item_id }, Steering { item_id }, Status { state: axel_store::SessionState, turn: i64, pending: usize, queued: usize }, Commands { commands: Vec<SlashCommand> }, Error { message: String } }
+    pub struct SlashCommand { pub name: String /* no leading `/` */, pub description: String, pub hint: Option<String> }
+    // Commands: the adapter's latest `available_commands_update`, held in memory by the host (no store column); empty until it arrives.
+    // An older host answers Error (unknown command), which clients read as no commands.
     // Prompt mid-turn: the owner's goes into the turn (`Steering`, pending until read; see
     // DESIGN "A message sent while the agent works"), another agent's waits (`Queued`).
     // Edit / Dequeue work on either until the agent reads it; `steer: true` interrupts.
@@ -1210,3 +1213,21 @@ On Nous the host always runs the proxy (rows only if the thread is inspected) an
 ### axel (bin) and axel-tui additions
 
 `axel inspect` toggles a large floating Rex pane (`axel ui --screen inspect`; outside Rex, inline). `Screen::Inspect` reads `model_requests`.
+
+### Composer slash menu
+
+```rust
+// axel-tui
+pub mod slash { pub struct SlashCommand { name, description, hint: Option<String> }; pub struct SlashMenu; pub fn matches(query, &[SlashCommand]) -> Vec<&SlashCommand>; }
+pub type SlashCommandsFn<'a> = dyn Fn(&str /*session_id*/) -> Vec<slash::SlashCommand> + 'a;
+// Deps gains: pub slash_commands: Option<&SlashCommandsFn>   // None: only Axel's own `/swarm`
+// ThreadAction gains: LoadCommands { session_id }             // the glue calls Deps.slash_commands, then ThreadView::commands_loaded
+// TextInput gains: command_at_cursor() -> Option<String>, complete_command(name)
+```
+Like the `@name` list, the `/command` list opens on Tab, never on typing (no
+composer height flicker). It applies only to a leading `/word` with the cursor
+in it. The first Tab fetches the commands of the session the text would go to
+(`reply_target`) over the socket (`Command::Commands`, relayed for remote
+sessions), then caches them per session. Fetching is read-only: a host that
+is gone or too old gives an empty list and never ends the session.
+

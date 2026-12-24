@@ -126,6 +126,10 @@ fn carry_out(deps: &Deps, thread_id: &str, v: &mut ThreadView, action: ThreadAct
         ThreadAction::StartSwarm { command } => launch_swarm(deps, v, &command),
         ThreadAction::None => {}
         ThreadAction::OpenLog(session_id) => toggle_log(&session_id),
+        ThreadAction::LoadCommands { session_id } => {
+            let commands = deps.slash_commands.map(|f| f(&session_id)).unwrap_or_default();
+            v.commands_loaded(&session_id, commands);
+        }
         // The stream pane above reads the switch from the store at its next tick.
         ThreadAction::Declutter(on) => {
             if let Err(e) = glue::set_declutter(deps.store, thread_id, on) {

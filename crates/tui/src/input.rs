@@ -188,6 +188,38 @@ impl TextInput {
         self.last = None;
     }
 
+    /// The `/command` being typed: the text starts with `/` and the cursor is
+    /// in its first word.  Returns what is typed after the `/`, up to the cursor.
+    pub fn command_at_cursor(&self) -> Option<String> {
+        if self.chars.first() != Some(&'/') || self.cursor == 0 {
+            return None;
+        }
+        let typed = &self.chars[1..self.cursor];
+        if typed.iter().any(|c| c.is_whitespace()) {
+            return None;
+        }
+        Some(typed.iter().collect())
+    }
+
+    /// Replace the first word (the whole `/…`, also what follows the cursor)
+    /// with `/name` and a space: one undoable step.
+    pub fn complete_command(&mut self, name: &str) {
+        if self.chars.first() != Some(&'/') {
+            return;
+        }
+        self.save(Edit::Other);
+        let end = self.chars.iter().position(|c| c.is_whitespace()).unwrap_or(self.chars.len());
+        let mut with: Vec<char> = std::iter::once('/').chain(name.chars()).collect();
+        let spaced = end < self.chars.len();
+        if !spaced {
+            with.push(' ');
+        }
+        let n = with.len();
+        self.chars.splice(0..end, with);
+        self.cursor = n + usize::from(spaced);
+        self.last = None;
+    }
+
     /// A line break (Shift+Enter in the composer).
     pub fn insert_newline(&mut self) {
         self.save(Edit::Other);

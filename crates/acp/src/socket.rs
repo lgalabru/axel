@@ -61,6 +61,10 @@ pub enum Command {
     Answer { item_id: String, option_id: String },
     /// Report the session's state.
     Status,
+    /// The slash commands the agent offers ([`Reply::Commands`]), for the
+    /// composer's `/` menu.  A host from before this command answers
+    /// [`Reply::Error`], which the menu treats as "none".
+    Commands,
     /// End the session and exit the host.
     Stop,
 }
@@ -87,9 +91,25 @@ pub enum Reply {
         #[serde(default)]
         queued: usize,
     },
+    /// The agent's slash commands, as its adapter last announced them
+    /// (`available_commands_update`); empty until it has.
+    Commands {
+        commands: Vec<SlashCommand>,
+    },
     Error {
         message: String,
     },
+}
+
+/// A slash command the agent offers: `/name`, what it does, and a hint for
+/// the text it takes after the name, when it takes any.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlashCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// Send one command and wait for its reply (blocking, [`TIMEOUT`]).
@@ -174,6 +194,21 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&Reply::Ok).unwrap(),
             r#"{"reply":"ok"}"#
+        );
+    }
+
+    #[test]
+    fn commands_ask_for_the_slash_commands_and_old_replies_still_parse() {
+        assert_eq!(serde_json::to_value(Command::Commands).unwrap(), serde_json::json!({ "cmd": "commands" }));
+        let r: Reply = serde_json::from_str(r#"{"reply":"commands","commands":[{"name":"compact","description":"Compact","hint":"<instructions>"},{"name":"init"}]}"#).unwrap();
+        assert_eq!(
+            r,
+            Reply::Commands {
+                commands: vec![
+                    SlashCommand { name: "compact".into(), description: "Compact".into(), hint: Some("<instructions>".into()) },
+                    SlashCommand { name: "init".into(), description: String::new(), hint: None },
+                ]
+            }
         );
     }
 

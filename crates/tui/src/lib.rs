@@ -27,6 +27,7 @@ pub mod manage;
 pub mod mention;
 pub mod model;
 pub mod picker;
+pub mod slash;
 mod rex_question;
 pub mod theme;
 pub mod thread;
@@ -125,6 +126,8 @@ pub type ManageThreadFn<'a> = dyn Fn(&str, ThreadOp) -> anyhow::Result<()> + 'a;
 pub type OpenThreadFn<'a> = dyn Fn(&str) -> anyhow::Result<()> + 'a;
 
 /// `summon(thread_id, agent_name, text, attachments) -> session_id`.
+/// The slash commands of a session, by id (see [`Deps::slash_commands`]).
+pub type SlashCommandsFn<'a> = dyn Fn(&str) -> Vec<crate::slash::SlashCommand> + 'a;
 pub type SummonFn<'a> = dyn Fn(&str, &str, &str, &[PathBuf]) -> anyhow::Result<String> + 'a;
 
 /// Launch a composer swarm on a thread and return its status.
@@ -139,6 +142,10 @@ pub struct Deps<'a> {
     pub harnesses: Vec<String>,
     /// Send a command to a managed session's host socket.
     pub send: &'a dyn Fn(&str, SendCommand) -> anyhow::Result<SendReply>,
+    /// The slash commands a managed session's agent offers, for the
+    /// composer's `/` menu; empty when it has none or can't tell.  `None`
+    /// offers only Axel's own commands.
+    pub slash_commands: Option<&'a SlashCommandsFn<'a>>,
     /// Start a new managed session for `agent name` on `thread_id` with an initial
     /// prompt and attachments; returns the new session id.
     pub summon: &'a SummonFn<'a>,

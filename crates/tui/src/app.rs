@@ -625,6 +625,13 @@ impl<'a> App<'a> {
                 None
             }
             ThreadAction::OpenLog(sid) => Some(Outcome::OpenLog(sid)),
+            ThreadAction::LoadCommands { session_id } => {
+                let commands = self.deps.slash_commands.map(|f| f(&session_id)).unwrap_or_default();
+                if let Some(t) = self.thread.as_mut() {
+                    t.commands_loaded(&session_id, commands);
+                }
+                None
+            }
             ThreadAction::Declutter(on) => {
                 if let Some(t) = self.thread.as_mut()
                     && let Err(e) = glue::set_declutter(self.deps.store, &t.thread_id, on)

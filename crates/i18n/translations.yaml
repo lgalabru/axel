@@ -164,6 +164,12 @@
   zh-Hans: "提及"
 "dismiss":
   zh-Hans: "关闭"
+"insert":
+  zh-Hans: "插入"
+"start a research swarm":
+  zh-Hans: "启动研究集群"
+"no slash commands from this agent yet":
+  zh-Hans: "该智能体尚未提供斜杠命令"
 "select":
   zh-Hans: "选择"
 "remove":

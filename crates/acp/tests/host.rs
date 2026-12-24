@@ -1132,6 +1132,25 @@ fn claude_fixture(initial_prompt: Option<&str>) -> (Fixture, PathBuf) {
     (f, log)
 }
 
+#[test]
+fn the_agents_slash_commands_are_there_to_ask_for() {
+    let (f, _log) = claude_fixture(None);
+    let host = spawn_host(&f);
+    let sock = f.cfg.socket_path.clone();
+    let commands = || match socket::send(&sock, &Command::Commands) {
+        Ok(Reply::Commands { commands }) => commands,
+        _ => Vec::new(),
+    };
+    wait_until("the adapter's slash commands", Duration::from_secs(20), || !commands().is_empty());
+    assert_eq!(
+        commands(),
+        vec![socket::SlashCommand { name: "compact".into(), description: "Compact the conversation".into(), hint: Some("<instructions>".into()) }],
+        "as announced, without the commands Axel doesn't offer"
+    );
+    send_ok(&sock, Command::Stop);
+    host.join().unwrap().unwrap();
+}
+
 fn item_of(f: &Fixture, id: &str) -> Option<axel_store::ConversationItem> {
     f.store.item(id).unwrap()
 }

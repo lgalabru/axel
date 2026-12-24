@@ -316,6 +316,7 @@ pub fn run_inline(screen: Option<ScreenArg>, thread: Option<String>) -> Result<(
 
     let cwd = std::env::current_dir().context(t!("reading the current directory"))?;
     let send = |session_id: &str, cmd: SendCommand| -> Result<SendReply> { send_to_session(&ctx, session_id, cmd) };
+    let slash_commands = |session_id: &str| slash_commands_of(&ctx, session_id);
     let summon = |thread_id: &str, agent: &str, text: &str, files: &[std::path::PathBuf]| -> Result<String> { summon(&ctx, thread_id, agent, text, files) };
     let runtime_label = |h: &axel_store::Harness| launch::runtime_label(h);
     // From the floating launcher, a thread docks into the window under it:
@@ -368,6 +369,7 @@ pub fn run_inline(screen: Option<ScreenArg>, thread: Option<String>) -> Result<(
         cwd,
         harnesses: harnesses(),
         send: &send,
+        slash_commands: Some(&slash_commands),
         summon: &summon,
         runtime_label: &runtime_label,
         open_thread: open_thread_ref,
@@ -1049,6 +1051,7 @@ pub fn run_compose(thread_id: &str) -> Result<()> {
     super::rex_link::spawn(thread_id.to_string());
     let cwd = std::env::current_dir().context(t!("reading the current directory"))?;
     let send = |session_id: &str, cmd: SendCommand| -> Result<SendReply> { send_to_session(&ctx, session_id, cmd) };
+    let slash_commands = |session_id: &str| slash_commands_of(&ctx, session_id);
     let summon = |thread_id: &str, agent: &str, text: &str, files: &[std::path::PathBuf]| -> Result<String> { summon(&ctx, thread_id, agent, text, files) };
     let runtime_label = |h: &axel_store::Harness| launch::runtime_label(h);
     let open_controls = |thread_id: &str| {
@@ -1059,7 +1062,7 @@ pub fn run_compose(thread_id: &str) -> Result<()> {
     let open_terminal = |thread_id: &str| open_thread_terminal(&ctx, thread_id);
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
     let open_directory = |thread: &str| super::directory::open(&ctx, thread);
-    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: Some(&open_controls), start_swarm: Some(&start_swarm), open_terminal: Some(&open_terminal), open_directory: Some(&open_directory), open_inspector: None };
+    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, slash_commands: Some(&slash_commands), summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: Some(&open_controls), start_swarm: Some(&start_swarm), open_terminal: Some(&open_terminal), open_directory: Some(&open_directory), open_inspector: None };
     let (stream, usage) = ctx.rex.as_ref().map(composer_neighbours).unwrap_or_default();
     if let (Some(rex), Some(stream), Some(usage)) = (&ctx.rex, &stream, &usage) {
         fit_usage_pane(rex, usage, stream);
@@ -1274,11 +1277,12 @@ pub fn run_ask(thread_id: &str, item_id: &str) -> Result<()> {
     }
     let cwd = std::env::current_dir().context(t!("reading the current directory"))?;
     let send = |session_id: &str, cmd: SendCommand| -> Result<SendReply> { send_to_session(&ctx, session_id, cmd) };
+    let slash_commands = |session_id: &str| slash_commands_of(&ctx, session_id);
     let summon = |_: &str, _: &str, _: &str, _: &[std::path::PathBuf]| -> Result<String> { anyhow::bail!("not from here") };
     let runtime_label = |h: &axel_store::Harness| launch::runtime_label(h);
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
     let open_directory = |thread: &str| super::directory::open(&ctx, thread);
-    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_inspector: None };
+    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, slash_commands: Some(&slash_commands), summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_inspector: None };
     // A session host runs outside any Rex terminal: asking needs only the server.
     let server = match &ctx.rex {
         Some(rex) => rex.env().server.clone(),
@@ -1452,11 +1456,12 @@ pub fn run_answer(thread_id: &str, item_id: &str) -> Result<()> {
     let ctx = Ctx::open()?;
     let cwd = std::env::current_dir().context(t!("reading the current directory"))?;
     let send = |session_id: &str, cmd: SendCommand| -> Result<SendReply> { send_to_session(&ctx, session_id, cmd) };
+    let slash_commands = |session_id: &str| slash_commands_of(&ctx, session_id);
     let summon = |_: &str, _: &str, _: &str, _: &[std::path::PathBuf]| -> Result<String> { anyhow::bail!("not from here") };
     let runtime_label = |h: &axel_store::Harness| launch::runtime_label(h);
     let start_swarm = |thread: &str, command: &str| super::swarm::from_composer(&ctx, thread, command);
     let open_directory = |thread: &str| super::directory::open(&ctx, thread);
-    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_inspector: None };
+    let deps = Deps { store: &ctx.store, keystore: &ctx.keystore, cwd, harnesses: harnesses(), send: &send, slash_commands: Some(&slash_commands), summon: &summon, runtime_label: &runtime_label, open_thread: None, focus_peer: None, fit_prompt: None, manage_thread: None, open_controls: None, start_swarm: Some(&start_swarm), open_terminal: None, open_directory: Some(&open_directory), open_inspector: None };
     let res = axel_tui::run_answer(deps, thread_id, item_id);
     close_own_layer(&ctx);
     res
@@ -1719,10 +1724,34 @@ pub(super) fn send_to_session(ctx: &Ctx, session_id: &str, cmd: SendCommand) -> 
         Ok(axel_acp::socket::Reply::Ok) => SendReply::Ok,
         Ok(axel_acp::socket::Reply::Queued { item_id }) => SendReply::Queued { item_id },
         Ok(axel_acp::socket::Reply::Steering { item_id }) => SendReply::Steering { item_id },
-        Ok(axel_acp::socket::Reply::Status { .. }) => SendReply::Ok,
+        Ok(axel_acp::socket::Reply::Status { .. } | axel_acp::socket::Reply::Commands { .. }) => SendReply::Ok,
         Ok(axel_acp::socket::Reply::Error { message }) => SendReply::Error { message },
         Err(e) => SendReply::Error { message: t!("host unreachable: {error}", error = e) },
     })
+}
+
+/// The slash commands a managed session's agent offers, for the composer's
+/// `/` menu.  Read-only: unlike [`send_to_session`], a host that is gone or
+/// too old to answer only means no commands, never an ended session.
+pub(super) fn slash_commands_of(ctx: &Ctx, session_id: &str) -> Vec<axel_tui::slash::SlashCommand> {
+    let fetch = || -> Result<axel_acp::socket::Reply> {
+        let session = ctx.store.get_session(session_id)?.with_context(|| t!("no session {id}", id = session_id))?;
+        if session.runtime != SessionRuntime::Managed {
+            anyhow::bail!("not managed");
+        }
+        if super::host::host_of(ctx, &session)?.is_some() {
+            return super::host::relay(ctx, &session, &axel_acp::socket::Command::Commands);
+        }
+        let sock = session.socket_path.context("no socket")?;
+        Ok(axel_acp::socket::send(&sock, &axel_acp::socket::Command::Commands)?)
+    };
+    match fetch() {
+        Ok(axel_acp::socket::Reply::Commands { commands }) => commands
+            .into_iter()
+            .map(|c| axel_tui::slash::SlashCommand { name: c.name, description: c.description, hint: c.hint })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The socket's host process is gone: nothing listens (refused), or the
